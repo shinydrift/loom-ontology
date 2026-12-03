@@ -1,0 +1,44 @@
+objectType:
+  apiName: Room
+  displayName: Room
+  description: A bookable meeting room in one of our buildings
+  primaryKey: roomId
+  title: name
+  backing: { catalog: local, table: facilities.rooms }
+  properties:
+    - { name: roomId,   type: string,  column: id, unique: true }
+    - { name: name,     type: string,  column: display_name }
+    - { name: floor,    type: long,    column: floor }
+    - { name: capacity, type: long,    column: capacity }
+    - { name: avKit,    type: enum,    values: [none, poly-studio, shure-ceiling], column: av_kit }
+    # A room that is out of service is still a room. `bookable: false` is what `holdRoom` refuses
+    # against, and it is a property rather than the absence of a row because the alternative —
+    # deleting the room while it is being re-carpeted — loses every booking that ever pointed at it.
+    - { name: bookable, type: boolean, column: bookable }
+    # ---- the hold, and why it is on *this* row ------------------------------------------
+    #
+    # These two columns are the whole design decision in this example, so they are worth the
+    # paragraph. An action's `validation:` rules may reference its parameters and `object.<prop>` —
+    # the target row — and nothing else (spec §4 rule 6, §5). They cannot see *other* rows. So the
+    # rule everybody reaches for first — "refuse this booking if another booking overlaps it in the
+    # same room" — is not expressible in v0, and no amount of YAML makes it so: it is a question
+    # about a set of rows, asked by a language that can only see one.
+    #
+    # What *is* expressible is a question about the room's own row. So the room carries its current
+    # hold, `holdRoom` is a `modify` on the Room rather than a `create` of a Booking, and the
+    # overlap check becomes `object.heldBy == null || object.heldUntil < now()` — a rule the
+    # runtime really enforces, inside the commit, against the snapshot the read saw.
+    #
+    # Be clear about what that does and does not buy. It is a lock with a lapse, not a calendar: it
+    # serialises *claiming* a room and says nothing about the booking log, where two confirmed
+    # bookings may still overlap because `bookRoom` cannot see either of them. The honest version of
+    # a calendar constraint needs either a real uniqueness constraint over a derived slot key or a
+    # multi-row precondition, and both are features Loom does not have — see the README.
+    - { name: heldBy,    type: string,    column: held_by, nullable: true }
+    - { name: heldUntil, type: timestamp, column: held_until, nullable: true }
+  # Rule 6 widened this to every scalar, and a room search is where that earns its keep: the
+  # question an agent actually asks is *a room on this floor, for eight people, with a ceiling mic*
+  # — one `long` range, one `long` comparison and one enum, none of which this list could hold
+  # before typed filters. `bookable` is here so the same call can exclude the ones out of service,
+  # and `heldUntil` so "free since before now" is askable without reading every room.
+  searchable: [name, floor, capacity, avKit, bookable, heldUntil]

@@ -1,0 +1,5 @@
+{"employeeId": "e1", "name": "Barbara Liskov", "team": "platform", "email": "barbara@example.com"}
+{"employeeId": "e2", "name": "Radia Perlman", "team": "platform", "email": "radia@example.com"}
+{"employeeId": "e3", "name": "Shafi Goldwasser", "team": "design", "email": "shafi@example.com"}
+{"employeeId": "e4", "name": "Leslie Lamport", "team": "sales", "email": "leslie@example.com"}
+{"employeeId": "e5", "name": "Margaret Hamilton", "team": "facilities", "email": "margaret@example.com"}

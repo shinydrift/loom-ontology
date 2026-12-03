@@ -1,0 +1,11 @@
+linkType:
+  apiName: bookedBy
+  description: The employee who booked the room
+  cardinality: many_to_one
+  from: { objectType: Booking,  property: employeeId }
+  to:   { objectType: Employee, property: employeeId }
+  # `bookings` again, and legally so: a link's `apiName` is unique among links, and a `reverseName`
+  # is a route *on its own type*. Room.bookings and Employee.bookings are two routes with one word,
+  # which is what you want — the agent asks for an object's bookings without first learning which
+  # noun the ontology attached the word to.
+  reverseName: bookings

@@ -1,0 +1,35 @@
+action:
+  apiName: holdRoom
+  displayName: Hold room
+  description: Claim a room until a stated time, so nobody else can claim it first
+  targetObjectType: Room
+  operation: modify
+  parameters:
+    - { name: room,     type: objectRef, objectType: Room,     description: Room to claim }
+    - { name: employee, type: objectRef, objectType: Employee, description: Who is claiming it }
+    - { name: until,    type: timestamp, description: "When the claim lapses (UTC, ISO-8601)" }
+  validation:
+    # The three rules this example exists for, and the order they are written in is not the order
+    # they run in: every rule is evaluated, so a call that is wrong twice is told both things at
+    # once rather than once per round trip.
+    - rule: "object.bookable == true"
+      message: This room is out of service and cannot be held
+    # The real precondition. `||` short-circuits, which is what makes this safe to write against a
+    # nullable property: §5 refuses to *order* a null, so `object.heldUntil < now()` would fail on a
+    # free room if the left operand had not already answered true. The idiom is deliberate, not
+    # incidental — `coalesce` is in the function allow-list for the same reason.
+    - rule: "object.heldBy == null || object.heldUntil < now()"
+      message: This room is already held — release it, or wait for the hold to lapse
+    # Without this, a hold could be taken that was already lapsed at the moment it was recorded,
+    # which is a write that reports `applied` and claims nothing.
+    - rule: "until > now()"
+      message: A hold must end in the future
+  effects:
+    - modifyObject:
+        key: "{{ room }}"
+        set:
+          # `{{ employee }}` is an objectRef parameter, and what gets written is the key it travels
+          # as — a string, because Employee's primary key is a string. Nothing resolves it: §4.1
+          # resolves exactly one ref per run, the one the effect's `key` addresses.
+          heldBy:    "{{ employee }}"
+          heldUntil: "{{ until }}"

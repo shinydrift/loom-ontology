@@ -1,0 +1,21 @@
+action:
+  apiName: releaseRoom
+  displayName: Release room
+  description: Give up a hold on a room so somebody else can claim it
+  targetObjectType: Room
+  operation: modify
+  parameters:
+    - { name: room, type: objectRef, objectType: Room }
+  validation:
+    # Not a formality. Without it, releasing a free room reports `applied` for a write that changed
+    # nothing — and `applied` is the word the edit log records, so the log would hold runs that
+    # claim an effect they did not have.
+    - rule: "object.heldBy != null"
+      message: This room is not held, so there is nothing to release
+  effects:
+    - modifyObject:
+        key: "{{ room }}"
+        # A literal `null` in an effect value, which the grammar allows and the property's
+        # `nullable: true` is what permits. Clearing a hold is the same kind of write as taking
+        # one — a full-row rewrite that carries every unmanaged column across untouched.
+        set: { heldBy: "null", heldUntil: "null" }

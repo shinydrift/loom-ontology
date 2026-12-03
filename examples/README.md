@@ -1,11 +1,13 @@
 # Examples
 
-One worked example, `retail/`, in two parts.
+Two worked examples. `retail/` is the read plane and comes in two parts; `facilities/` is the write
+plane, and exists to show where an action's promises stop.
 
 | | What it is |
 |---|---|
-| [`retail/`](retail/) | The ontology itself — three object types, one link, three actions — plus a seed script that builds a real local Iceberg warehouse to run it against. This is what the [guide](../docs/guide/) walks through. |
+| [`retail/`](retail/) | The ontology itself — four object types, three links, four actions — plus a seed script that builds a real local Iceberg warehouse to run it against. This is what the [guide](../docs/guide/) walks through. |
 | [`retail/dashboard/`](retail/dashboard/) | An app on top of it. A dashboard whose entire data plane is Loom's MCP tool surface, and which shows you every call it makes. |
+| [`facilities/`](facilities/) | Rooms, employees and bookings — three object types, two links, **five actions**, and `mcp.writes: true` so all five are served. The example is really about one question: which preconditions an action can actually enforce, and what to do with the ones it cannot. |
 
 ---
 
@@ -221,3 +223,37 @@ does not get to apply half a policy.
   nothing in this path can reach `CatalogWriter`.
 - **Ask for an undeclared filter.** The tool's input schema is generated from `searchable` and the
   property types, and the resolver enforces the same list underneath it.
+
+---
+
+## 3. The write plane — `facilities/`
+
+```bash
+python examples/facilities/seed.py
+loom serve examples/facilities/ontology    # 15 tools, five of them writes
+```
+
+Rooms, employees and bookings. Three object types, two links, five actions, and
+`mcp.writes: true` — so `loom serve` exposes `run_book_room`, `run_cancel_booking`,
+`run_purge_booking`, `run_hold_room` and `run_release_room` beside the nine read tools and
+`traverse`.
+
+It is a second example rather than more of the first because it is about something retail cannot
+show: **which preconditions an action can actually enforce.** The question it starts from is the
+one everybody asks of a booking system — *can an action refuse a double-booking?* — and the answer
+is no, twice over, both at spec-load rather than at runtime:
+
+- a `validation[].rule` may reference the action's parameters and `object.<prop>`, the target row,
+  and **nothing else** (§4 rule 6, §5), so *does any other booking overlap this one* is a question
+  about a set of rows asked in a language that can see one;
+- and it cannot reach a second object type either, so `bookRoom` cannot compare its `attendees`
+  parameter against the capacity of the `Room` it was handed (§4 rule 2).
+
+So the example moves the claim that *is* enforceable onto the row that can answer it: a room
+carries its own hold, `holdRoom` is a `modify` on `Room`, and its precondition is about `Room`'s own
+columns — evaluated against the row the write read, asserted inside the Iceberg commit. Two agents
+racing for the same room do not both win.
+
+The data is seeded with two bookings that overlap in the Atrium, left there on purpose: nothing
+refused them, and nothing in v0 could. [`facilities/README.md`](facilities/) says what would, and
+what the hold does and does not buy.

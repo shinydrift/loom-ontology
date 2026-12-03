@@ -1,0 +1,26 @@
+objectType:
+  apiName: Booking
+  displayName: Booking
+  description: A room reserved by an employee for a stretch of time
+  primaryKey: bookingId
+  title: purpose
+  backing: { catalog: local, table: facilities.bookings }
+  properties:
+    - { name: bookingId,  type: string,    column: id, unique: true }
+    # The two link properties. Plain strings rather than anything special: §3 compiles a link to a
+    # join over declared properties, and promises nothing about a key on either side of it — a
+    # booking may name a room that was deleted, and `traverse` then returns nothing rather than
+    # failing. `bookRoom` does not resolve either ref (§4.1: a create has no target row, so no
+    # `objectRef` on it is ever resolved), which is worth knowing before you read the tool
+    # description as a promise that the room exists.
+    - { name: roomId,     type: string,    column: room_id }
+    - { name: employeeId, type: string,    column: employee_id }
+    - { name: purpose,    type: string,    column: purpose }
+    - { name: startsAt,   type: timestamp, column: starts_at }
+    - { name: endsAt,     type: timestamp, column: ends_at }
+    - { name: attendees,  type: long,      column: attendees }
+    # `cancelled` is a state a booking is moved *to* by `cancelBooking` and the only state
+    # `purgeBooking` will delete from — which is how two actions sequence each other without any
+    # feature for sequencing actions: the second one's precondition is the first one's effect.
+    - { name: status,     type: enum, values: [confirmed, cancelled], column: status }
+  searchable: [purpose, startsAt, endsAt, attendees, status]

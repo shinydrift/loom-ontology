@@ -60,6 +60,18 @@ $ loom run upgradeTier examples/retail/ontology --param customer=c3 --param newT
   nothing was written.
 ```
 
+**And a rule can only see two things**, which is the limit worth knowing before you design an
+ontology around one: the action's parameters, and `object.<prop>` — the target row, on a `modify` or
+a `delete`, since a `create` has no prior row. Not another row, and not a second object type. So
+*refuse this booking if another overlaps it* is not a rule you can write, and neither is *refuse it
+if the room is too small*, even when the room arrives as an `objectRef` parameter. Both are load
+errors rather than runtime surprises (spec §4 rules 2 and 6).
+
+[`examples/facilities`](../../examples/facilities/) is built around that limit: it ships the
+unenforceable overlap visible in its seed data, and moves the claim that *is* enforceable onto the
+row that can answer it — a room carries its own hold, so the precondition is about the target's own
+columns and is asserted inside the commit.
+
 Every rule is evaluated, not just up to the first failure — the same bargain `loom validate` makes
 with a spec author, because an agent fixing one precondition per call is as miserable as a human
 fixing one typo per run.

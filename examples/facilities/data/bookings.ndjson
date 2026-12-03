@@ -1,0 +1,8 @@
+{"bookingId": "b1", "roomId": "r1", "employeeId": "e1", "purpose": "Platform weekly", "startsAt": "2026-12-07T10:00:00Z", "endsAt": "2026-12-07T11:00:00Z", "attendees": 6, "status": "confirmed"}
+{"bookingId": "b2", "roomId": "r1", "employeeId": "e2", "purpose": "Spec review", "startsAt": "2026-12-07T11:00:00Z", "endsAt": "2026-12-07T12:30:00Z", "attendees": 4, "status": "confirmed"}
+{"bookingId": "b3", "roomId": "r3", "employeeId": "e5", "purpose": "All-hands rehearsal", "startsAt": "2026-12-08T09:00:00Z", "endsAt": "2026-12-08T10:30:00Z", "attendees": 35, "status": "confirmed"}
+{"bookingId": "b4", "roomId": "r3", "employeeId": "e2", "purpose": "All-hands run-through", "startsAt": "2026-12-08T10:00:00Z", "endsAt": "2026-12-08T11:00:00Z", "attendees": 20, "status": "confirmed"}
+{"bookingId": "b5", "roomId": "r2", "employeeId": "e3", "purpose": "Design critique", "startsAt": "2026-12-08T13:00:00Z", "endsAt": "2026-12-08T14:00:00Z", "attendees": 3, "status": "confirmed"}
+{"bookingId": "b6", "roomId": "r5", "employeeId": "e4", "purpose": "Customer call: Northwind", "startsAt": "2026-12-08T15:00:00Z", "endsAt": "2026-12-08T16:00:00Z", "attendees": 5, "status": "confirmed"}
+{"bookingId": "b7", "roomId": "r2", "employeeId": "e3", "purpose": "Onboarding one-to-one", "startsAt": "2026-12-09T09:30:00Z", "endsAt": "2026-12-09T10:00:00Z", "attendees": 2, "status": "cancelled"}
+{"bookingId": "b8", "roomId": "r1", "employeeId": "e1", "purpose": "Platform weekly", "startsAt": "2026-12-14T10:00:00Z", "endsAt": "2026-12-14T11:00:00Z", "attendees": 6, "status": "confirmed"}

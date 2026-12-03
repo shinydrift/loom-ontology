@@ -1,0 +1,45 @@
+action:
+  apiName: bookRoom
+  displayName: Book room
+  description: Record a booking of a room by an employee for a stretch of time
+  targetObjectType: Booking
+  operation: create
+  parameters:
+    - { name: bookingId, type: string,    description: Id for the new booking }
+    - { name: room,      type: objectRef, objectType: Room }
+    - { name: employee,  type: objectRef, objectType: Employee }
+    - { name: purpose,   type: string }
+    - { name: startsAt,  type: timestamp, description: "Start of the booking (UTC, ISO-8601)" }
+    - { name: endsAt,    type: timestamp, description: "End of the booking (UTC, ISO-8601)" }
+    - { name: attendees, type: long }
+  validation:
+    # **Every rule here is about the parameters, and that is the ceiling rather than the taste.**
+    # `object.<prop>` is out of scope on a `create` — there is no prior row — so these rules can
+    # compare the call against itself and against nothing else. In particular the rule a reader
+    # expects to find, *no other booking overlaps this one in this room*, is a question about other
+    # rows, and §5 has no way to ask one. `holdRoom` is where this example puts the claim that is
+    # actually enforceable; the README says what the gap costs and what would close it.
+    - rule: "endsAt > startsAt"
+      message: A booking must end after it starts
+    - rule: "attendees > 0"
+      message: A booking needs at least one attendee
+    # The room's capacity is a property of a *different* object, so it cannot be named here either —
+    # not even though `room` is right there as a parameter. The single-object boundary is a load
+    # error rather than a runtime surprise (§4 rule 2), and the agent-side answer is the one the
+    # tool surface already affords: `get_room` first, then book.
+    - rule: "len(purpose) > 0"
+      message: A booking needs a purpose
+  effects:
+    - createObject:
+        set:
+          bookingId:  "{{ bookingId }}"
+          roomId:     "{{ room }}"
+          employeeId: "{{ employee }}"
+          purpose:    "{{ purpose }}"
+          startsAt:   "{{ startsAt }}"
+          endsAt:     "{{ endsAt }}"
+          attendees:  "{{ attendees }}"
+          # Not a parameter: a booking this action creates is confirmed by definition, and offering
+          # the caller the enum would let an agent create a row that is cancelled before it existed.
+          # An effect value is a full expression, so a literal is as legal here as a reference.
+          status:     "'confirmed'"
