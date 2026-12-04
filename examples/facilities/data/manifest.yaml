@@ -1,0 +1,7 @@
+# Which file each declared load reads, for one run of the `seed` sequence.
+#
+# Paths resolve against *this file* rather than the working directory: a manifest describes a drop,
+# and a drop is the files sitting beside it.
+rooms: rooms.ndjson
+employees: employees.ndjson
+bookings: bookings.ndjson

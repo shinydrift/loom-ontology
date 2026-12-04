@@ -1,0 +1,86 @@
+version: 0
+
+catalogs:
+  # The same nothing-to-install catalog the retail example uses: pyiceberg's SQL catalog keeps
+  # metadata in SQLite and table data on the local filesystem. Paths resolve against *this file*,
+  # so every command below can be run from the repository root.
+  local:
+    type: iceberg-sql
+    uri: sqlite:///.warehouse/catalog.db
+    warehouse: file://.warehouse
+
+engine:
+  type: duckdb
+
+mcp:
+  name: loom-facilities
+  transport: stdio
+  # **On, unlike the retail example's, and that is this example's point.** Declaring an action and
+  # serving it to every client that connects are different decisions, so `writes` defaults to
+  # false — but a facilities desk whose agent can only read is not the thing being demonstrated.
+  # Flip it off and the five `run_` tools disappear while everything else keeps working; `loom run`
+  # reaches the same runtime either way, because what is switched off is the surface rather than
+  # the runtime.
+  writes: true
+  # What a served run is recorded as in `_loom_meta.edits`. Declared here and never inferred: stdio
+  # has no authenticated caller to name, and a log that says what deployment wrote the row beats one
+  # that confidently names whoever happened to start the process.
+  #
+  # It is deployment-wide, which is exactly why it is not an identity. To record *who* asked, serve
+  # over `transport: http` with `mcp.auth` set and the attested principal is recorded beside this.
+  actor: agent:facilities-desk
+
+ingest:
+  # `append` for all three, because `loom apply` created these tables empty a moment earlier: there
+  # is nothing to merge with and nothing to replace, and an append is the only mode that asserts no
+  # snapshot — which is what lets two loads run at once without refusing each other.
+  - name: rooms
+    objectType: Room
+    mode: append
+    format: ndjson
+
+  - name: employees
+    objectType: Employee
+    mode: append
+    format: ndjson
+
+  - name: bookings
+    objectType: Booking
+    mode: append
+    format: ndjson
+
+sequences:
+  # Rooms and employees before bookings because the result reads better that way, and for no
+  # stronger reason than that: a sequence is a schedule, not a referential-integrity check. Nothing
+  # here would stop `bookings.ndjson` naming a room that does not exist — §3 compiles a link to a
+  # join and promises nothing about a key on either side of it.
+  - name: seed
+    loads: [rooms, employees, bookings]
+
+governance:
+  # Declaring an `ingest:` entry says what a load *would* be; this says whether this deployment
+  # performs one at all. Default-refused, so an upgrade that ships bulk loading plus a config that
+  # happens to describe one cannot add up to somebody's lake quietly gaining a way to be rewritten.
+  ingest: allowed
+  #
+  # Two policies worth trying, left commented so the example's own commands are the unfiltered
+  # thing. Neither needs an application change: masking happens in the resolver's projection, so a
+  # masked column is not in the SQL rather than dropped from the rows on the way back, and a
+  # filtered row is simply *absent* — `get_booking` answers `found: false` in the same words it uses
+  # for a key that never existed.
+  #
+  # `hide-contact` works only because no action writes `email`: a deployment cannot both withhold a
+  # property and change it, and masking `status` instead makes this server refuse to start, naming
+  # `cancelBooking`.
+  #
+  # `live-bookings-only` is the more interesting one to flip on, because it changes what the *write*
+  # plane can do too. Cancel a booking and the row leaves every read; `purgeBooking` then refuses it
+  # as `object_not_found`, because a row predicate is evaluated in process on the write path for
+  # exactly this reason — an agent must not be able to act on a row it cannot see.
+#   policies:
+#     - name: hide-contact
+#       objectType: Employee
+#       mask: [email]
+#     - name: live-bookings-only
+#       objectType: Booking
+#       rows: "object.status != 'cancelled'"

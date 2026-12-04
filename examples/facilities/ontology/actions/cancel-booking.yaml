@@ -1,0 +1,15 @@
+action:
+  apiName: cancelBooking
+  displayName: Cancel booking
+  description: Mark a booking cancelled, freeing the slot without losing the record of it
+  targetObjectType: Booking
+  operation: modify
+  parameters:
+    - { name: booking, type: objectRef, objectType: Booking }
+  validation:
+    - rule: "object.status != 'cancelled'"
+      message: This booking is already cancelled
+  effects:
+    - modifyObject:
+        key: "{{ booking }}"
+        set: { status: "'cancelled'" }

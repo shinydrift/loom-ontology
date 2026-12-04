@@ -1,0 +1,10 @@
+linkType:
+  apiName: inRoom
+  description: The room this booking is for
+  cardinality: many_to_one
+  from: { objectType: Booking, property: roomId }
+  to:   { objectType: Room,    property: roomId }
+  # The hop the agent actually wants: given a room, what is already on it. Declaring the reverse
+  # name is what makes `traverse(Room, key, "bookings")` a route at all — a link is one declaration
+  # and two directions, and the direction's own cardinality is what `traverse` reports.
+  reverseName: bookings

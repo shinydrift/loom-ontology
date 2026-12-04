@@ -1,0 +1,5 @@
+{"roomId": "r1", "name": "Nebula", "floor": 2, "capacity": 8, "avKit": "poly-studio", "bookable": true, "heldBy": null, "heldUntil": null}
+{"roomId": "r2", "name": "Kiln", "floor": 2, "capacity": 4, "avKit": "none", "bookable": true, "heldBy": null, "heldUntil": null}
+{"roomId": "r3", "name": "Atrium", "floor": 1, "capacity": 40, "avKit": "shure-ceiling", "bookable": true, "heldBy": null, "heldUntil": null}
+{"roomId": "r4", "name": "Forge", "floor": 3, "capacity": 6, "avKit": "none", "bookable": false, "heldBy": null, "heldUntil": null}
+{"roomId": "r5", "name": "Quarry", "floor": 3, "capacity": 12, "avKit": "poly-studio", "bookable": true, "heldBy": null, "heldUntil": null}

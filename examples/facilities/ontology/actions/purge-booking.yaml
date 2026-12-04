@@ -1,0 +1,23 @@
+action:
+  apiName: purgeBooking
+  displayName: Purge booking
+  description: Erase a cancelled booking from the table entirely
+  targetObjectType: Booking
+  operation: delete
+  parameters:
+    - { name: booking, type: objectRef, objectType: Booking }
+  validation:
+    # The precondition that makes two actions a sequence without Loom having any notion of one: a
+    # booking can only be erased once something else has moved it to `cancelled`, so the erasure is
+    # always preceded by a recorded decision to cancel. Both runs are in `_loom_meta.edits`, in
+    # order, with the actor that asked for each.
+    - rule: "object.status == 'cancelled'"
+      message: Only a cancelled booking can be purged — cancel it first
+  effects:
+    - deleteObject:
+        key: "{{ booking }}"
+# `delete` is the one operation whose promise needs reading twice, and the sentence is in spec
+# §4.1: this does not contradict "Loom never drops". Never-drop is about *inference* — Loom
+# refusing to read a destruction into the silence of a spec — and governs schema, not rows. Here a
+# person wrote the word `delete`, named the object type, and the key arrives as a declared
+# parameter. One row, addressed by primary key.

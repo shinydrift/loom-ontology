@@ -1,0 +1,17 @@
+objectType:
+  apiName: Employee
+  displayName: Employee
+  description: Someone who can hold a room and book it
+  primaryKey: employeeId
+  title: name
+  backing: { catalog: local, table: people.employees }
+  properties:
+    - { name: employeeId, type: string, column: id, unique: true }
+    - { name: name,       type: string, column: full_name }
+    - { name: team,       type: enum, values: [platform, design, sales, facilities], column: team }
+    # Deliberately *not* searchable, and the two reasons are different. A substring search over an
+    # address is a directory lookup nobody asked this ontology for; and it is the property the
+    # commented-out `hide-contact` policy in loom.yaml masks, which is only a demonstration while
+    # no action writes it — a deployment cannot both withhold a property and change it (§6.1).
+    - { name: email,      type: string, column: email }
+  searchable: [name, team]

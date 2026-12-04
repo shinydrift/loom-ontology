@@ -32,6 +32,25 @@ Consciously deferred in v0; each is a self-contained follow-up:
       because a batch of N keys has no spelling in a `(column, value)` pair either. A key-set
       predicate and a range predicate want the same widening, which is an argument for doing it once.
 - [ ] **Multi-object actions** — the post-v1 feature the single-object boundary reserves room for
+- [ ] **A precondition over rows other than the target** — `validation[].rule` may name the action's
+      parameters and `object.<prop>`, and §4 rule 6 is what makes that a load error rather than a
+      runtime surprise. So the first rule anybody reaches for in a booking ontology — *refuse this
+      booking if another overlaps it in the same room* — is not expressible, and neither is the
+      cross-object one beside it: `bookRoom` holds the `Room` as an `objectRef` and still cannot
+      compare `attendees` against its `capacity`, because that is a second object type (rule 2).
+      Found by building `examples/facilities`, which ships the hole visible — two seeded bookings
+      overlap and nothing refused them — and works around it the only way v0 affords: move the claim
+      onto the target row, so a `modify` on `Room` can enforce it against `object.heldBy`.
+      Three candidate shapes, and they are not the same feature. **A uniqueness constraint over a
+      derived key** is the cheap one and needs composite primary keys first (`roomId` + slot would
+      make a double-booking the `object_exists` the runtime already refuses). **A multi-row
+      precondition** — *no row matching this predicate exists* — is a predicate language this repo
+      already has in `governance.rows:`, pointed at a different question; the hard half is not
+      writing it but keeping it, since the answer has to be carried into the write's own commit or
+      it only narrows the race, which is the objection that already parks the objectRef entry below.
+      **A declared constraint the engine enforces** hands the problem to Iceberg, which has nothing
+      to hand it to. Until one is chosen, the honest surface is the one the example ships: rules
+      that are about the call, and a tool description that does not imply more.
 - [ ] **Edit-log erasure** — a command that *redacts* records in place (keep the row, empty
       `parameters`/`before`/`after`/`object_key`), never one that deletes them; a holder and a port
       of its own, so the action runtime still cannot reach a verb that rewrites `_loom_meta.edits`.

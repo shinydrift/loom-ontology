@@ -58,3 +58,36 @@ jobs:
         run: loom query Customer examples/retail/ontology --key c1
       - name: Traverse a link
         run: loom query Customer examples/retail/ontology --key c2 --link orders
+
+      # The second example, which is the write plane. Same shape — seed, check against live
+      # metadata — plus the three outcomes `loom run` has to keep apart: a run that applies, a run a
+      # validation rule refuses, and a run whose precondition is another action's effect.
+      #
+      # Asserted on the JSON rather than the exit code, and the two reasons are both things this
+      # job would otherwise get wrong. The human-readable summary goes to **stderr** and the JSON
+      # result to stdout, so `grep` over a pipe only ever sees the JSON. And a refusal exits
+      # **non-zero**, so each refusal is captured with `|| true` first — a bare pipeline would pass
+      # or fail on a shell detail (whether `pipefail` is set) rather than on what Loom answered.
+      - name: Seed the facilities example
+        run: python examples/facilities/seed.py
+      - name: Validate it against the live catalog
+        run: loom validate --physical examples/facilities/ontology
+      - name: Hold a room
+        run: |
+          loom run holdRoom examples/facilities/ontology --yes \
+            --param room=r1 --param employee=e1 --param until=2030-01-01T18:00:00Z \
+            | grep -q '"status": "applied"'
+      - name: A second hold on the same room is refused, not applied
+        run: |
+          out=$(loom run holdRoom examples/facilities/ontology --yes \
+            --param room=r1 --param employee=e2 --param until=2030-01-01T19:00:00Z || true)
+          echo "$out" | grep -q '"status": "refused"'
+          echo "$out" | grep -q 'already held'
+      - name: A booking can only be purged once something cancelled it
+        run: |
+          out=$(loom run purgeBooking examples/facilities/ontology --param booking=b1 --yes || true)
+          echo "$out" | grep -q 'cancel it first'
+          loom run cancelBooking examples/facilities/ontology --param booking=b1 --yes \
+            | grep -q '"status": "applied"'
+          loom run purgeBooking examples/facilities/ontology --param booking=b1 --yes \
+            | grep -q '"status": "applied"'
