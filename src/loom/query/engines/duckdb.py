@@ -11,6 +11,7 @@ the same `ScanRequest` pushdown works for any catalog implementation.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -64,6 +65,7 @@ class DuckDBEngine:
     catalogs: Mapping[str, Any]
     options: Mapping[str, object] = field(default_factory=dict)
     _con: Any = field(default=None, repr=False)
+    _lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -565,7 +567,20 @@ class DuckDBEngine:
     # ---- execute ---------------------------------------------------------------
 
     def execute(self, compiled: CompiledQuery) -> Sequence[dict]:
-        con = self._connection()
+        """Run one compiled query on a connection of its own.
+
+        **Every call gets its own connection, because the aliases are not its own.** A plan's tables
+        are registered as `t0` / `t1` / `m0`, constants shared by every object type, and a relation
+        registered on a connection is visible to that connection alone. So two reads in flight at
+        once cannot see each other's rows, and neither has to wait for the other.
+
+        A cursor rather than a second `duckdb.connect()`: it is a separate connection to the *same*
+        in-memory database, so the memory limit and the worker threads stay one per process however
+        many reads are running. Closing it is also what lets go of the scanned tables, which would
+        otherwise stay in memory until the next query replaced them.
+
+        The scans happen first and need no connection, since most of a read's time is spent there."""
+        tables = []
         for scan in compiled.scans:
             catalog = self.catalogs.get(scan.catalog)
             if catalog is None:
@@ -576,10 +591,11 @@ class DuckDBEngine:
                 predicates=scan.predicates,
                 limit=scan.limit,
             )
-            # register() replaces any relation already bound to this alias, so every execute
-            # sees a fresh snapshot of the table.
-            con.register(scan.alias, arrow)
+            tables.append((scan.alias, arrow))
+        con = self._cursor()
         try:
+            for alias, arrow in tables:
+                con.register(alias, arrow)
             cursor = con.execute(compiled.sql, list(compiled.params))
             names = [d[0] for d in cursor.description]
             # strict: a row that doesn't match the projection means the compiled SQL and the
@@ -587,19 +603,24 @@ class DuckDBEngine:
             return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
         except Exception as e:
             raise EngineError(f"query failed: {e}\n  sql: {compiled.sql}") from e
+        finally:
+            con.close()
 
-    def _connection(self):
-        if self._con is None:
-            try:
-                import duckdb
-            except ImportError as e:  # pragma: no cover - packaging concern
-                raise EngineError(
-                    "the duckdb engine needs duckdb — install the extra: pip install 'loom-ontology[duckdb]'"
-                ) from e
-            self._con = duckdb.connect()
-        return self._con
+    def _cursor(self):
+        with self._lock:
+            if self._con is None:
+                try:
+                    import duckdb
+                except ImportError as e:  # pragma: no cover - packaging concern
+                    raise EngineError(
+                        "the duckdb engine needs duckdb — install the extra: "
+                        "pip install 'loom-ontology[duckdb]'"
+                    ) from e
+                self._con = duckdb.connect()
+            return self._con.cursor()
 
     def close(self) -> None:
-        if self._con is not None:
-            self._con.close()
-            self._con = None
+        with self._lock:
+            if self._con is not None:
+                self._con.close()
+                self._con = None

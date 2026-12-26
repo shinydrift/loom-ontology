@@ -300,10 +300,8 @@ class _Jwks:
     that trusts several, which is not a thing `McpAuth` can express and so not a thing this should
     pretend to support.
 
-    The lock makes a refetch happen once rather than once per concurrent caller. It is real
-    contention rather than the decorative kind `build_mcp_server` argues against: `verify_token` is
-    `async` and awaits a network call, so two requests genuinely interleave here — which is exactly
-    the property the *tool handlers* deliberately do not have."""
+    The lock makes a refetch happen once rather than once per concurrent caller: `verify_token` is
+    `async` and awaits a network call, so two requests genuinely interleave here."""
 
     uri: str
     _keys: dict[str, Any] = field(default_factory=dict)

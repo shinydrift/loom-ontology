@@ -110,6 +110,8 @@ Named deliberately so they're conscious deferrals, not gaps:
   per-call principal is neither — it is a value threaded through objects that stay shared, and the
   handlers are still synchronous, so nothing overlaps. The alias problem belongs to whatever
   milestone makes a handler `async`, which is a different milestone with a different reason.
+  *(Since fixed, without making a handler `async`: calls run in worker threads and each read takes a
+  connection of its own. See `mcp.concurrent_reads` in §6.)*
 
   **A principal never reaches the resolver**, and that held exactly as written. A conditional policy
   is resolved into a decided policy set *above* it, because a principal is constant for the duration

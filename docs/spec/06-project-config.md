@@ -25,6 +25,7 @@ mcp:
   port: 8000                      # http only
   path: /mcp                      # http only
   allowed_hosts: []               # http only · Host allow-list; derived on a loopback bind
+  concurrent_reads: 4             # reads that may run at once, 1 to 64 · changes run one at a time
   auth:                           # http only · the authorization server this deployment believes
     issuer: https://issuer.example
     audience: loom-prod
@@ -303,6 +304,12 @@ is outside anything this file can see.
 is optional exactly where it can be derived: a loopback bind knows the three names it answers to. A
 non-loopback bind does not know the name the world reaches it by, so it is required there rather
 than guessed.
+
+*`concurrent_reads`* is how many read tools may run at the same time, from 1 to 64, 4 if unset.
+Changes (`run_` tools, `dryRun` included) always run one at a time and queue separately, so a waiting
+change never takes a read's place. Each running read holds the rows it scanned in memory until it
+answers, which is what makes this a setting. `1` turns overlapping off altogether: every call, read or
+change, waits for the one before it.
 
 ## 6.2 `ingest` — how rows get in, in bulk
 

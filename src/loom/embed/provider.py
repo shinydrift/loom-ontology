@@ -28,6 +28,7 @@ no row's text leaves the machine unless a deployment says so.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -110,6 +111,7 @@ class LocalProvider:
     model: str
     _impl: Any = field(default=None, repr=False)
     _dims: int | None = field(default=None, repr=False)
+    _lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
 
     @property
     def dims(self) -> int:
@@ -133,6 +135,12 @@ class LocalProvider:
         return vectors
 
     def _model(self) -> Any:
+        # Locked so that two first searches arriving together load one model rather than two. Only the
+        # load is guarded: a loaded onnxruntime session may be run from several threads.
+        with self._lock:
+            return self._load()
+
+    def _load(self) -> Any:
         if self._impl is not None:
             return self._impl
         try:

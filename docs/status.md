@@ -23,9 +23,10 @@ the wrong principal.
 
 And `loom serve` now speaks **HTTP** as well as stdio, which is the first time a Loom process
 outlives the client that started it. The tool set does not change — the surface is a function of the
-spec, not of the transport — but two things about a shared process do. It answers **one tool call at
-a time**, deliberately and out loud, because the DuckDB connection and the resolver underneath it are
-built once per process, and the aliases every scan registers under are global. And the write
+spec, not of the transport — but two things about a shared process do. It answered **one tool call at
+a time** at first, deliberately and out loud, because every scan registered under the same global
+aliases on one DuckDB connection; each read now has a connection of its own, so up to
+`mcp.concurrent_reads` of them overlap and only changes still wait for each other. And the write
 surface is bounded by the **bind**: `mcp.writes: true` refuses to start on anything but a loopback
 address, because `mcp.actor` names a deployment rather than a caller, and that is only an honest
 thing to record while the set of callers is the same one that could already run the binary.

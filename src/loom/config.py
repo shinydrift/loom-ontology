@@ -47,6 +47,10 @@ so. `openai` is the option, and naming it here rather than accepting any string 
 places a row's text can be sent to something this file enumerates."""
 DEFAULT_EMBEDDING_PROVIDER = "local"
 
+DEFAULT_CONCURRENT_READS = 4
+MAX_CONCURRENT_READS = 64
+"""A bound on the bound: every running read is a thread and the rows it scanned."""
+
 DEFAULT_HTTP_PORT = 8000
 DEFAULT_HTTP_PATH = "/mcp"
 DEFAULT_HTTP_HOST = "127.0.0.1"
@@ -70,7 +74,7 @@ _INGEST_KEYS = {"name", "objectType", "mode", "format", "columns"}
 _SEQUENCE_KEYS = {"name", "loads"}
 _CATALOG_KEYS = {"type", "uri", "warehouse", "auth", "properties"}
 _ENGINE_KEYS = {"type", "options"}
-_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding"}
+_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads"}
 _AUTH_KEYS = {"issuer", "audience", "jwks_uri", "clock_skew", "claims"}
 _EMBEDDING_KEYS = {"provider", "model"}
 """No `dims`. It is a property of the model, so declaring it beside the model name is a chance to
@@ -190,6 +194,12 @@ class McpConfig:
     port: int = DEFAULT_HTTP_PORT
     path: str = DEFAULT_HTTP_PATH
     allowed_hosts: tuple[str, ...] = ()
+    concurrent_reads: int = DEFAULT_CONCURRENT_READS
+    """How many reads may run at the same time. Changes always run one at a time, whatever this says.
+
+    `1` turns it off: every call, read or change, waits for the one before it. The bound exists
+    because each read holds the rows it scanned in memory until it answers, so this is the number a
+    deployment short of memory turns down."""
     embedding: EmbeddingConfig | None = None
     """Where this deployment's vectors come from, or None — meaning it computes none.
 
@@ -579,6 +589,20 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         diag.error(f"'mcp.actor' must be a non-empty string, got {actor!r}", loc)
         actor = None
 
+    concurrent = raw.get("concurrent_reads", DEFAULT_CONCURRENT_READS)
+    # `isinstance(True, int)` is True, and `concurrent_reads: yes` is a plausible way to ask for this.
+    if (
+        isinstance(concurrent, bool)
+        or not isinstance(concurrent, int)
+        or not 1 <= concurrent <= MAX_CONCURRENT_READS
+    ):
+        diag.error(
+            f"'mcp.concurrent_reads' must be an integer from 1 to {MAX_CONCURRENT_READS}, "
+            f"got {concurrent!r}",
+            loc,
+        )
+        concurrent = DEFAULT_CONCURRENT_READS
+
     host, port, path, allowed_hosts = _parse_address(raw, loc, diag)
     config = McpConfig(
         name=str(raw.get("name") or "loom"),
@@ -589,6 +613,7 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         port=port,
         path=path,
         allowed_hosts=allowed_hosts,
+        concurrent_reads=concurrent,
         embedding=_parse_embedding(raw.get("embedding"), loc, diag),
         auth=_parse_auth(raw.get("auth"), loc, diag),
     )

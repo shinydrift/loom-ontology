@@ -10,7 +10,7 @@ the instructions and the dispatch rule are turned into an SDK object, and `serve
 claim — the generated surface is a function of the spec and nothing else — survive a second
 transport: there is no seam here for one to widen the surface through.
 
-**One call at a time, and it is proved rather than hoped.** See `build_mcp_server`.
+**Several reads at a time, one change at a time.** See `build_mcp_server`.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..action import ActionError, ActionRuntime
-from ..config import LoomConfig, McpConfig
+from ..config import DEFAULT_CONCURRENT_READS, LoomConfig, McpConfig
 from ..embed.match import Matcher
 from ..embed.provider import EmbeddingError
 from ..governance import PolicyProgram
@@ -36,6 +36,7 @@ class LoomMCPServer:
 
     tools: Mapping[str, ToolSpec]
     server_name: str = "loom"
+    concurrent_reads: int = DEFAULT_CONCURRENT_READS
 
     @classmethod
     def from_resolver(
@@ -46,10 +47,12 @@ class LoomMCPServer:
         actor: str | None = None,
         program: PolicyProgram | None = None,
         matcher: Matcher | None = None,
+        concurrent_reads: int = DEFAULT_CONCURRENT_READS,
     ) -> LoomMCPServer:
         return cls(
             tools={t.name: t for t in build_tools(resolver, runtime, actor, program, matcher)},
             server_name=server_name,
+            concurrent_reads=concurrent_reads,
         )
 
     def call(self, name: str, arguments: dict | None) -> tuple[str, bool]:
@@ -161,11 +164,10 @@ def build_server(ontology: Ontology, config: LoomConfig, catalogs: Mapping[str, 
       is the same for every caller.
     - This docstring and `build_mcp_server` then both predicted that the milestone landing
       attestation would have to make these per-caller *and* fix the `t0`/`t1`/`m0` aliases. It did
-      not, and the reason is worth keeping: what forces per-caller *objects* is a policy that varies
-      per caller, and what forces the alias fix is **concurrency**. They are still two forces. The
-      policies now do vary, and the aliases are still fine: handlers are synchronous, calls do not
-      overlap, and the per-call value is threaded through objects that stay shared. The alias problem
-      belongs to whatever milestone makes a handler `async`.
+      neither, because they are two forces: what would force per-caller *objects* is a policy that
+      varies per caller, and what forces the alias fix is **concurrency**. When reads did come to
+      overlap, `DuckDBEngine` took a connection per call and these objects stayed shared: a call's
+      own values are threaded through them and never stored on them.
     - `registry.build_tools` predicted that this milestone would make the **tool set** per caller
       too. It did not, and cannot: a mask may not be conditioned, so the announcement half of a
       policy is the same for every caller and the tool set is built once, from `announcing()`."""
@@ -207,6 +209,7 @@ def build_server(ontology: Ontology, config: LoomConfig, catalogs: Mapping[str, 
         actor=config.mcp.actor,
         program=reads.program,
         matcher=matching,
+        concurrent_reads=config.mcp.concurrent_reads,
     )
     # The announcing resolver, deliberately: what a caller of this function wants it for is the
     # banner — what this deployment withholds and which policies withhold it — and reading with it
@@ -218,46 +221,35 @@ def build_server(ontology: Ontology, config: LoomConfig, catalogs: Mapping[str, 
 def build_mcp_server(loom_server: LoomMCPServer):
     """The SDK `Server` both transports run. Built here once so neither can drift from the other.
 
-    **This server answers one tool call at a time, and that is a decision.** The MCP SDK dispatches
-    `on_call_tool` concurrently — two clients on one HTTP server genuinely interleave, which was
-    measured rather than assumed. What serializes Loom is one rung down: `on_call_tool` awaits
-    nothing, `LoomMCPServer.call` is an ordinary function, and every `ToolSpec.handler` is an
-    ordinary function too, so a call runs to completion without ever yielding the event loop. That
-    is a proof rather than a convention — a synchronous callable *cannot* be interleaved — and
-    `test_mcp_registry.py` asserts the premise so that making any of them `async` fails a test
-    instead of quietly changing what the process guarantees.
+    **Reads overlap, up to `mcp.concurrent_reads`; changes run one at a time.** The MCP SDK
+    dispatches `on_call_tool` concurrently, so what decides this is what a call does next. Every
+    `ToolSpec.handler` is an ordinary blocking function, so it is run in a worker thread and the
+    event loop stays free to start another.
 
-    It is deliberate because the alternative is not a transport's to choose. Three pieces of shared
-    state sit under here and none of them belong to this layer:
+    *Why reads may overlap.* The objects under here are shared by every call and hold nothing that
+    belongs to one. The single exception used to be the engine's connection, where each read
+    registers its tables under the same few names; `DuckDBEngine.execute` now takes a connection per
+    call. Who is calling survives the move to a thread because `run_sync` copies the context that
+    `auth.current_principal` reads.
 
-    - `DuckDBEngine` holds **one** connection for the process, and `execute()` calls
-      `con.register(scan.alias, arrow)` before every query. The aliases are `t0` / `t1` / `m0` —
-      module constants in `resolver.py`, identical for every object type in every ontology — so two
-      concurrent reads do not merely race on the same table, they race on the same three names, and
-      the loser answers with the winner's rows. That is the query layer's to fix.
-    - `build_server` holds one binding per plane for the lifetime of the process, and a handler
-      derives a `Resolver` from it per call. That was written as "the same change M5 needs in order
-      to filter by principal", and then as belonging to the milestone that attests a principal,
-      "which is where the second half of it — this alias problem — has to be solved anyway". **Both
-      halves of that prediction were wrong, and the milestone it named is where it was found out.**
-      Policies now do vary per caller and the derivation is a `replace()` of a frozen three-field
-      dataclass — the ontology, the engine, its one connection and the catalogs are still built once
-      and shared. What forces the alias fix is two calls **in flight at once**, which is a different
-      force entirely: it belongs to whatever milestone makes a handler `async`, and until one does,
-      the assertion below is what keeps it unnecessary.
-    - The runtime's retry loop reasons about competing commits, not about competing callers in one
-      process.
+    *Why changes may not.* Two runs on one row would be safe — each asserts the snapshot it read —
+    but one would be told `conflict` for no reason beyond arriving at the same moment. One at a
+    time, the second run reads the row the first one wrote and gets a true answer. A `dryRun` waits
+    its turn too: it reports what a run would find, so it should not look past one already running.
+    Changes have their own queue, so waiting for one never uses up a place a read could have had.
 
-    So the concurrency question is answered by keeping the answer stdio always had, and the cost is
-    stated out loud in the banner and the README instead of being discovered: a slow query does not
-    queue behind another call, it blocks the server.
+    *What a read may now see* is a change landing between the tables it scans, for a tool that reads
+    two. That was already so for a change made by any other process.
 
-    A lock was the obvious alternative and is worse. Over synchronous handlers it can never be
-    contended, so it is code with no behaviour — and its only effect would be to keep the guarantee
-    silently alive the day somebody makes a handler `async`, turning a correctness question into an
-    unexplained performance one. The assertion fails loudly instead."""
+    **`concurrent_reads: 1` calls the handler directly**, without a thread, which is what every
+    earlier version did: one call at a time, whatever kind it is."""
+    import anyio
+    import anyio.to_thread
     import mcp.types as types
     from mcp.server.lowlevel import Server
+
+    reads = anyio.CapacityLimiter(loom_server.concurrent_reads)
+    changes = anyio.CapacityLimiter(1)
 
     async def on_list_tools(_ctx, _params) -> types.ListToolsResult:
         return types.ListToolsResult(
@@ -268,8 +260,18 @@ def build_mcp_server(loom_server: LoomMCPServer):
         )
 
     async def on_call_tool(_ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
-        # No await between here and the result: see this function's docstring.
-        text, is_error = loom_server.call(params.name, dict(params.arguments or {}))
+        arguments = dict(params.arguments or {})
+        if loom_server.concurrent_reads == 1:
+            text, is_error = loom_server.call(params.name, arguments)
+        else:
+            # Not abandoned when a client goes away: a change that has started is finished and
+            # recorded, and a read keeps its place in the count until its memory is given back.
+            text, is_error = await anyio.to_thread.run_sync(
+                loom_server.call,
+                params.name,
+                arguments,
+                limiter=changes if params.name.startswith("run_") else reads,
+            )
         return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=is_error)
 
     # Named in the instructions rather than left to be discovered in the tool list, because it is

@@ -767,26 +767,12 @@ def test_build_server_builds_no_runtime_unless_mcp_writes_is_on(ontology):
 # ---- what a second transport must not change ------------------------------------
 
 
-def test_nothing_the_server_dispatches_can_yield_the_event_loop(ontology):
-    """**Why an HTTP `loom serve` answers one call at a time**, as an assertion rather than a hope.
+def test_every_handler_is_an_ordinary_blocking_function(ontology):
+    """What lets `build_mcp_server` run a call in a worker thread and count it there.
 
-    The MCP SDK dispatches `on_call_tool` concurrently — two clients on one HTTP server genuinely
-    interleave, which was measured before this was decided, so nothing above Loom is holding this
-    line. What serializes a served process is one rung down and entirely structural: dispatch is a
-    plain function and so is every handler, so a call runs to completion without a suspension point
-    in it and the event loop has nowhere to switch. A synchronous callable *cannot* be interleaved;
-    this is a proof, not a convention.
-
-    It is asserted because it is load-bearing and invisible. `DuckDBEngine` holds one connection for
-    the process and registers every scan under `t0` / `t1` / `m0` — constants in `resolver.py`,
-    identical for every object type in every ontology — so two concurrent reads clobber each other's
-    relation and the loser answers with the winner's rows. `build_server` builds one `Resolver` and
-    one `ActionRuntime` for the process. None of that is the transport's to fix, and all of it is
-    fine for exactly as long as this test passes.
-
-    So: make a handler `async` and this fails, which is the point. What it is telling you is not
-    "undo it" but "the three things above are now a correctness problem rather than a performance
-    one, and they belong to the layers that own them"."""
+    An `async` handler would hand back a coroutine nobody awaits, and its work would escape the two
+    limits the server puts on it: how many reads run at once, and that changes run one at a time.
+    `test_concurrent_calls.py` is where those limits are tested."""
     assert not inspect.iscoroutinefunction(LoomMCPServer.call)
     for name, tool in _tools(ontology, runtime=_runtime(ontology)).items():
         assert not inspect.iscoroutinefunction(tool.handler), name

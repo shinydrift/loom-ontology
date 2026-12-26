@@ -149,7 +149,7 @@ loom serve — 4 object type(s), 3 link type(s), 4 action(s) → 14 tool(s) over
   semantic search · SupportTicket.body via local/BAAI/bge-small-en-v1.5
     ...
   listening on http://127.0.0.1:8000/mcp · cleartext HTTP, no TLS — terminate it in front
-  one call at a time · tool calls are serialized, so a slow query blocks the server rather than queueing beside another
+  up to 4 reads at a time · changes run one at a time
 ```
 
 The same fourteen tools, because **a transport is not an input to the surface** — a spec compiles to
@@ -158,14 +158,12 @@ and `path` live in `loom.yaml` rather than on the command line, for the reason `
 lets one invocation contradict the file an operator reviews, and "who can reach this" is exactly the
 question that file should answer. It binds to `127.0.0.1` unless told otherwise.
 
-Two lines of that banner are the honest disclosures. It answers one call at a time, which is a
-scaling claim and is therefore stated rather than left to be discovered — the DuckDB connection and
-the resolver under it are built once for the process, and every scan registers under the same three
-global aliases, so two concurrent reads would not merely contend. (That was written as "the same
-change governance needs", and governance turned out not to need it: a policy names no caller, so one
-resolver is the right count for one deployment. It belongs to the milestone that attests a principal
-per call.) And it speaks cleartext: TLS belongs to whatever sits in front, which is part of why the
-default bind is local.
+Two lines of that banner are the honest disclosures. It says how many calls it answers at once: up to
+four reads together, and one change at a time, so a slow search no longer holds up everybody else's.
+`mcp.concurrent_reads` changes the number. Each read holds the rows it scanned in memory until it
+answers, so turn it down on a small machine; `1` makes every call wait for the one before it. And it
+speaks cleartext: TLS belongs to whatever sits in front, which is part of why the default bind is
+local.
 
 The other half of that posture is a refusal. `mcp.writes: true` will not start on a non-loopback
 bind:

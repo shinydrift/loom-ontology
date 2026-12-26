@@ -125,9 +125,8 @@ def build_loom_server(ontology, config):
 class LoomClient:
     """One MCP session, held for the life of the process, plus the tool listing it advertised.
 
-    Serialized behind a lock. The served process answers one tool call at a time regardless (see
-    `build_mcp_server`), so this costs nothing real and buys a tool rail whose order is the order
-    the calls actually happened in."""
+    Serialized behind a lock. The server would answer several reads at once, and this page makes them
+    in turn so that the order of the tool rail is the order the calls happened in."""
 
     def __init__(self, url: str) -> None:
         self.url = url

@@ -162,6 +162,10 @@ by anyone who can reach the port):
   the day somebody makes a handler `async` — turning a correctness question into an unexplained
   performance one. The assertion fails loudly instead.
 
+  *Superseded.* Reads now overlap, up to `mcp.concurrent_reads`: each takes a DuckDB connection of
+  its own, so the shared aliases stopped mattering. Changes still run one at a time, for the reason
+  `build_mcp_server` gives. `concurrent_reads: 1` is the behaviour described above.
+
 - **`mcp.actor`'s justification was already weaker than it read, and gets corrected rather than
   extended.** The first slice defended it with "over stdio it is exactly true, because one client
   spawns one process and a session has one principal". But this key lives in `loom.yaml`, which
