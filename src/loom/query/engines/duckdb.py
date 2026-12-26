@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...passages.words import K1, B
 from ..engine import Capabilities, CompiledQuery, EngineError, ScanRequest
 from ..ir import (
     And,
@@ -35,6 +36,7 @@ from ..ir import (
     Search,
     TableRef,
     Traverse,
+    WordSearch,
     predicate_columns,
     pushdown_hints,
     tables_of,
@@ -78,6 +80,7 @@ class DuckDBEngine:
             # to install. The `vss` extension buys an HNSW index, which is an optimisation this
             # engine does not need to make the claim true.
             vector_search=True,
+            word_ranking=True,
             native_merge=False,  # writes go through the Iceberg catalog, not DuckDB
         )
 
@@ -113,6 +116,11 @@ class DuckDBEngine:
             )
             tail, tail_params = self._order_and_page(
                 src.table.alias, src.order_by, src.limit, src.offset, rank=src.score_as
+            )
+        elif isinstance(src, WordSearch):
+            select_extra, frm, where, params, scans = self._compile_words(src, plan)
+            tail, tail_params = self._order_and_page(
+                src.table.alias, (src.key_column,), src.limit, 0, rank=src.score_as
             )
         else:
             raise EngineError(f"unsupported source node {type(src).__name__}")
@@ -371,6 +379,75 @@ class DuckDBEngine:
             scans,
             frozenset(scoped),
         )
+
+    def _compile_words(self, src: WordSearch, plan: Project):
+        """BM25 over the text as it is now, in two queries, one inside the other.
+
+        No full-text index: DuckDB's is an extension fetched at run time, and it describes the table
+        as it was when somebody last built it. Counting is linear in the text, and right.
+
+        **The inner query never carries the text out.** Its window functions have to hold every row
+        to know the totals, so it hands up a key and a few numbers per row, and only the rows that
+        rank are joined back to the table.
+
+        **The governance predicate is rendered in both.** Inside, so that a withheld row is neither
+        ranked nor counted. Outside by `_governance`, like any other table's, because the join back
+        is by key and nothing but the spec says a key is unique."""
+        alias, ranked = src.table.alias, "w0"
+        referenced = self._columns_for(plan, src, alias) | {src.key_column, *src.text_columns}
+        params: list[Any] = []
+
+        text = "concat_ws(chr(10), " + ", ".join(_ref(alias, c) for c in src.text_columns) + ")"
+        counts = []
+        for i, term in enumerate(src.terms):
+            # `\\b` would be ASCII-only here, so the edges of a word are spelled out. Two in a row
+            # share the space between them and count once, which moves a score by next to nothing.
+            counts.append(f"len(regexp_extract_all(body, ?)) AS n{i}")
+            params.append(rf"(?:^|[^\p{{L}}\p{{N}}]){term}(?:$|[^\p{{L}}\p{{N}}])")
+        clauses, filter_params = self._filter_clauses(src.filters, referenced)
+        governed, governed_params = self._governance((src.table,))
+        clauses += [governed] if governed else []
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        params += [*filter_params, *governed_params]
+
+        every = range(len(src.terms))
+        score = " + ".join(
+            f"ln(1 + (total - h{i} + 0.5) / (h{i} + 0.5)) * n{i} * {K1 + 1} "
+            f"/ (n{i} + {K1} * ({1 - B} + {B} * size / usual))"
+            for i in every
+        )
+        inner = (
+            f"SELECT k, total, {', '.join(f'h{i}' for i in every)}, {score} AS score FROM ("
+            "SELECT *, count(*) OVER () AS total, greatest(avg(size) OVER (), 1) AS usual, "
+            + ", ".join(f"count_if(n{i} > 0) OVER () AS h{i}" for i in every)
+            + f" FROM (SELECT k, length(body) AS size, {', '.join(counts)} FROM ("
+            f"SELECT {_ref(alias, src.key_column)} AS k, lower({text}) AS body "
+            f"FROM {_quote(alias)}{where})))"
+            f" WHERE {' + '.join(f'n{i}' for i in every)} > 0 ORDER BY score DESC, k LIMIT ?"
+        )
+        params.append(src.limit)
+        extra = "".join(
+            f", {_ref(ranked, column)} AS {_quote(output)}"
+            for column, output in (
+                ("score", src.score_as),
+                ("total", src.documents_as),
+                *((f"h{i}", name) for i, name in enumerate(src.holding_as)),
+            )
+        )
+        frm = (
+            f"{_quote(alias)} JOIN ({inner}) AS {_quote(ranked)} "
+            f"ON {_ref(alias, src.key_column)} = {_ref(ranked, 'k')}"
+        )
+        scans = (
+            ScanRequest(
+                alias=alias,
+                catalog=src.table.catalog,
+                table=src.table.table,
+                columns=tuple(sorted(referenced)),
+                predicates=tuple(pushdown_hints(src.filters)),
+            ),
+        )
+        return extra, frm, "", params, scans
 
     def _semi_join(self, link: LinkFilter, plan: Project, src: Match):
         """One hop as `near IN (SELECT far …)`, with that hop's own governance inside it.

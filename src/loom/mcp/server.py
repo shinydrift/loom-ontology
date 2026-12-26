@@ -288,6 +288,12 @@ def build_mcp_server(loom_server: LoomMCPServer):
         if rankable
         else ""
     )
+    passage_note = (
+        " To find something in long documents, use search_<object>_passages, which returns the parts "
+        "that match, and list_<object>_passages to read on from one."
+        if any(t.startswith("search_") and t.endswith("_passages") for t in loom_server.tools)
+        else ""
+    )
     writable = [t for t in loom_server.tools if t.startswith("run_")]
     write_note = (
         " Use run_<action> to change one object through a declared action: its result is typed, so "
@@ -309,7 +315,7 @@ def build_mcp_server(loom_server: LoomMCPServer):
         instructions=(
             "This server exposes a Loom ontology: typed objects, declared links, and governed "
             "reads. Use get_/search_/list_ tools for objects and `traverse` to follow a link. "
-            "There is no SQL interface." + match_note + write_note
+            "There is no SQL interface." + match_note + passage_note + write_note
         ),
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,

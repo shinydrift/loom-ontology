@@ -46,6 +46,9 @@ class ObjectType:
     # spec-v0 §2. Declaring it demands `vector_search` of the engine; whether a tool appears for
     # it is a question about the deployment, not this.
     semantic: str | None = None
+    # The one property that holds a whole document, to be searched and read a passage at a time.
+    # Independent of `semantic`: that ranks rows, one vector each, and this ranks parts of a text.
+    passages: str | None = None
     display_name: str = ""
     description: str | None = None
     status: str = "active"
@@ -63,6 +66,11 @@ class ObjectType:
         if self.semantic is None:
             return None
         return self.properties.get(self.semantic)
+
+    @property
+    def passages_property(self) -> Property | None:
+        """The property read in passages, or None. `semantic_property`'s twin."""
+        return None if self.passages is None else self.properties.get(self.passages)
 
 
 @dataclass(frozen=True)

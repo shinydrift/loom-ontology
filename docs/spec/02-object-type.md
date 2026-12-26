@@ -42,6 +42,7 @@ objectType:
 
   searchable: [name, tier]        # optional · the properties search_<type> can filter on
   semantic: bio                   # optional · the one property match_<type> ranks by meaning
+  passages: bio                   # optional · the one property holding a long text, read in passages
 ```
 
 **Validation rules**
@@ -84,6 +85,12 @@ objectType:
 11. Two columns on one table may not declare the same `renamedFrom`. One column cannot become two.
 12. Two declarations mapping the same column may not name *different* `renamedFrom` sources.
     Silence is **no opinion**, not "there was no rename", so only one of them has to say it.
+13. `passages` (if set) names an existing property of type **`string`**, one and not a list: the one
+    that holds a whole document. It generates `search_<type>_passages` and `list_<type>_passages`
+    (§7.3) and demands `word_ranking` of the engine. It needs no model and no deployment setting,
+    and it is independent of `searchable` and `semantic`. An object type may not be named what
+    these tools would be, so `Policy` with `passages:` cannot stand beside a type called
+    `PolicyPassages`.
 
 ## 2.1 `renamedFrom` — a moved column, not a new one
 

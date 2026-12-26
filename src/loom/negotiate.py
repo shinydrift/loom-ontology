@@ -67,7 +67,7 @@ from dataclasses import dataclass, fields
 from .model import Ontology
 from .query.engine import Capabilities
 
-NEGOTIATED = frozenset({"joins", "offset", "case_insensitive_like", "vector_search"})
+NEGOTIATED = frozenset({"joins", "offset", "case_insensitive_like", "vector_search", "word_ranking"})
 """Capability flags a `Requirement` can name, and therefore that an ontology can fail an engine on."""
 
 NOT_NEGOTIATED = frozenset({"name", "native_merge"})
@@ -192,6 +192,23 @@ def requirements(ontology: Ontology) -> tuple[Requirement, ...]:
                 because=(
                     "a semantic property is ranked by distance between fixed-width float arrays, "
                     "which needs an array type and arithmetic over it"
+                ),
+            )
+        )
+
+    passages = tuple(
+        f"{obj.api_name}.{obj.passages}"
+        for obj in ontology.object_types.values()
+        if obj.passages is not None
+    )
+    if passages:
+        out.append(
+            Requirement(
+                capability="word_ranking",
+                demanded_by=tuple(sorted(passages)),
+                because=(
+                    "a property read in passages is ranked by the words it holds, which are counted "
+                    "in every document on each search"
                 ),
             )
         )

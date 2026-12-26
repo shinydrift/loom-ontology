@@ -38,7 +38,7 @@ from .types import ALL_KINDS, PropType
 
 KINDS = ("objectType", "linkType", "action")
 
-_OBJECT_KEYS = {"apiName", "displayName", "description", "primaryKey", "title", "status", "backing", "properties", "searchable", "semantic"}
+_OBJECT_KEYS = {"apiName", "displayName", "description", "primaryKey", "title", "status", "backing", "properties", "searchable", "semantic", "passages"}
 _BACKING_KEYS = {"catalog", "table"}
 _PROPERTY_KEYS = {"name", "type", "column", "renamedFrom", "nullable", "unique", "values", "precision", "scale", "description"}
 _LINK_KEYS = {"apiName", "displayName", "description", "cardinality", "from", "to", "reverseName", "through", "status"}
@@ -270,14 +270,19 @@ def _parse_object(raw: dict, rel: str, diag: Diagnostics) -> ObjectType | None:
     # and `title` are the precedent — a list is what `searchable` is because it is genuinely many.
     # Going plural later widens this key to accept both, which is additive; refusing a two-element
     # list today would be a rule somebody has to be told, for a spec nobody can write yet.
-    semantic = raw.get("semantic")
-    if semantic is not None and (not isinstance(semantic, str) or not semantic.strip()):
-        diag.error(
-            f"'semantic' must be the name of one string property, got {semantic!r}"
-            + (" — one property, so this key is a name and not a list" if isinstance(semantic, list) else ""),
-            loc,
-        )
-        semantic = None
+    #
+    # `passages` is a scalar for the same reason, and shares the check.
+    ranked: dict[str, str | None] = {}
+    for key in ("semantic", "passages"):
+        value = raw.get(key)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            diag.error(
+                f"'{key}' must be the name of one string property, got {value!r}"
+                + (" — one property, so this key is a name and not a list" if isinstance(value, list) else ""),
+                loc,
+            )
+            value = None
+        ranked[key] = value.strip() if value else None
 
     if name is None or catalog is None or table is None or primary_key is None:
         return None
@@ -290,7 +295,8 @@ def _parse_object(raw: dict, rel: str, diag: Diagnostics) -> ObjectType | None:
         backing_table=table,
         properties=properties,
         searchable=searchable,
-        semantic=semantic.strip() if isinstance(semantic, str) else None,
+        semantic=ranked["semantic"],
+        passages=ranked["passages"],
         display_name=raw.get("displayName") or name,
         description=raw.get("description"),
         status=status,

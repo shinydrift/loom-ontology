@@ -11,6 +11,7 @@ surface. Nothing here is hand-authored.
 |                                      | `search_customer(filter, page)`                         | `searchable` props + property types → §7.1 |
 |                                      | `list_customer(page)`                                   | pagination |
 |                                      | `match_customer(text, filter, via, page)` — only with `semantic:` **and** `mcp.embedding` | free text + the same `filter` → §7.2; `via` from the declared links |
+|                                      | `search_customer_passages(text, filter, limit)` and `list_customer_passages(key, limit, offset)` — only with `passages:` | free text + the same `filter`; PK type → §7.3 |
 | `linkType placedBy` (+ `reverseName`)| contributes `order` / `customer` directions to `traverse(object, link, direction)`, and a `via` key to the `match_` of each end | link mapping |
 | `action upgradeTier`                 | `run_upgrade_tier(parameters, dryRun)`                  | `parameters` → JSON Schema; `description` → tool description |
 
@@ -307,3 +308,36 @@ way `filter` does and does not move the floor.
 ---
 
 [← §6 Project config — `loom.yaml`](./06-project-config.md) · [§8 Worked example →](./08-worked-example.md)
+
+## 7.3 Passages — searching and reading a long text
+
+A document is too long to hand to an agent whole, and one vector says too little about all of it.
+`passages: <property>` gives a type two tools that work on parts of the text instead:
+
+- **`search_<type>_passages(text, filter, limit)`** returns the parts that match, best first. Each one
+  carries the document's `key` and `title`, the `heading` it is under, its `position`, how many
+  passages the document has (`of`), and its `text`.
+- **`list_<type>_passages(key, limit, offset)`** reads one document in order. `offset` is a position,
+  so a search result's `position` is where to read on from. `total` and `hasMore` say what is left.
+
+Both return 10 passages unless asked, and 50 at most.
+
+**A passage is a slice of the text, never a copy that is stored.** It holds up to 1,200 characters.
+A text is cut at Markdown headings first, then between paragraphs, sentences and words. Cutting is a
+pure function of the text, so joining a document's passages gives the document back, and an edited
+document has new passages the next time it is read. There is nothing to build or refresh.
+
+**Search ranks by the words, with BM25.** A word counts for more the fewer documents hold it. The
+engine ranks whole documents first, title included, and the passages of the best 50 are then ranked
+by the same formula together with the headings above them. Case is ignored. There is no stemming, so
+`export` does not find `exports`, and a language written without spaces cannot be searched by word.
+`searchedBy` says which ways of searching produced the page.
+
+**Governance is what it is for every read.** A `rows:` predicate and the `filter` apply before
+anything is ranked *or counted*, so a withheld document cannot be noticed by its effect on another's
+rank. A `mask:` over the passages property is refused at startup, as it is for `semantic:`: these
+tools exist to return its text. A masked title is neither shown nor searched.
+
+**The cost is reading the text.** Every search counts words in all the text a `filter` leaves. On a
+4-core machine that is about 2 seconds for 8,000 documents of 12,000 characters, and memory holds the
+same text while it runs. A `filter` is what makes it cheaper.
