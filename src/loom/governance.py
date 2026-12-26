@@ -860,6 +860,13 @@ def bind_policies(
                     "both"
                 )
                 continue
+            if name == obj.passages:
+                problems.append(
+                    f"policy '{policy.name}' masks '{obj.api_name}.{name}', which the spec declares "
+                    "as its passages property — the tools that search and read it return its text. "
+                    "Withhold the property or read it in passages, not both"
+                )
+                continue
             masks.setdefault(obj.api_name, {}).setdefault(name, policy.name)
 
         if policy.rows is not None:

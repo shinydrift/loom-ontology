@@ -265,6 +265,25 @@ def cmd_query(args) -> int:
     if args.match is not None and (args.key or args.link):
         print("error: --match cannot be combined with --key or --link", file=sys.stderr)
         return 1
+    # `--passages` mirrors two tools, and which one follows from `--key`: with it, read that document
+    # (`list_<object>_passages`); without it, search all of them (`search_<object>_passages`).
+    if args.passages is not None:
+        if args.match is not None or args.link:
+            print("error: --passages cannot be combined with --match or --link", file=sys.stderr)
+            return 1
+        if args.key and args.passages:
+            print(
+                "error: --passages takes no text with --key — it reads that document in order. Drop "
+                "--key to search every document",
+                file=sys.stderr,
+            )
+            return 1
+        if not args.key and not args.passages:
+            print("error: --passages needs the text to look for, or a --key to read", file=sys.stderr)
+            return 1
+        if args.offset and not args.key:
+            print("error: --offset needs a --key with --passages: a search has no pages", file=sys.stderr)
+            return 1
     # `via` is an argument of `match_<object>` and of nothing else, so the dev command has it in
     # exactly the same place. Mirroring the generated tools is this command's whole job: offering a
     # cross-object filter on a read the surface does not offer one on would be a back door with a
@@ -281,7 +300,7 @@ def cmd_query(args) -> int:
     # `get_<type>` takes no page, so an `--offset` beside a bare `--key` has no tool shape to mirror
     # and would be read as *skip, then fetch that row* — which is not a thing this command can do.
     # A `--key --link` traverse does page, so that combination is left alone.
-    if args.offset and args.key and not args.link:
+    if args.offset and args.key and not args.link and args.passages is None:
         print(
             "error: --offset cannot be combined with --key — a key addresses one row, and there is "
             "no page to skip into. Use --offset with a search, or with --key --link",
@@ -314,6 +333,8 @@ def cmd_query(args) -> int:
             # into it, so this command shows what `match_<object>` shows. Merging would also
             # reintroduce the collision `Resolver.match` exists to keep impossible.
             rows = [{"score": m.score, "object": m.object} for m in ranked.matches]
+        elif args.passages is not None:
+            rows = _cli_passages(resolver, args, filters)
         elif args.key and args.link:
             rows = resolver.traverse(
                 args.object_type, args.key, args.link, limit=args.limit, offset=args.offset
@@ -442,6 +463,32 @@ def _zulu(when: datetime) -> str:
     cannot disagree about the same value, and a conversion rather than a relabelling so the letter
     is true."""
     return f"{when.astimezone(UTC):%Y-%m-%d %H:%M}Z"
+
+
+def _cli_passages(resolver, args, filters) -> list[dict]:
+    """The rows of the two passage tools: what each prints per passage, without the envelope."""
+    from .passages import read_passages, search_passages
+
+    if args.key:
+        document = read_passages(
+            resolver, args.object_type, args.key, limit=args.limit, offset=args.offset
+        )
+        return [
+            {"position": p.position, "heading": p.heading or None, "text": p.text}
+            for p in (document.passages if document else ())
+        ]
+    found = search_passages(resolver, args.object_type, args.passages, filters, limit=args.limit)
+    return [
+        {
+            "key": h.key,
+            "title": h.title,
+            "heading": h.passage.heading or None,
+            "position": h.passage.position,
+            "of": h.of,
+            "text": h.passage.text,
+        }
+        for h in found.hits
+    ]
 
 
 def _cli_match(ontology, config, catalogs, resolver, args, filters, via):
@@ -1091,6 +1138,7 @@ def cmd_serve(args) -> int:
     for line in (
         _write_mode(config, ontology)
         + _semantic_mode(config, ontology)
+        + _passage_mode(ontology)
         + _governance_mode(resolver)
         + _transport_mode(config)
     ):
@@ -1189,6 +1237,21 @@ def _semantic_mode(config, ontology) -> list[str]:
         # edited row is not absent, it is ranked by text it no longer has.
         "  (a row edited since it was embedded is not absent — it comes back marked `stale`, ranked "
         "by the text it had then and carrying the text it has now)",
+    ]
+
+
+def _passage_mode(ontology) -> list[str]:
+    """Which types are read in passages, and what a search of them costs. Silent when none is."""
+    declared = sorted(
+        f"{obj.api_name}.{obj.passages}"
+        for obj in ontology.object_types.values()
+        if obj.passages is not None
+    )
+    if not declared:
+        return []
+    return [
+        f"passage search · {', '.join(declared)} by the words in it",
+        "  (no index, so nothing to refresh · every search reads all the text a filter leaves)",
     ]
 
 
@@ -1576,6 +1639,16 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("path", nargs="?", default="ontology", help="path to the ontology dir")
     q.add_argument("--key", help="primary key — fetch one object")
     q.add_argument("--link", help="with --key, follow this link instead")
+    q.add_argument(
+        "--passages",
+        metavar="TEXT",
+        nargs="?",
+        const="",
+        help=(
+            "search the objectType's 'passages:' property for the parts that match these words; "
+            "with --key and no text, read that one document in order"
+        ),
+    )
     q.add_argument(
         "--match",
         metavar="TEXT",

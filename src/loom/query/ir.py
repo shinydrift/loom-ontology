@@ -433,7 +433,32 @@ class Match:
     offset: int = 0
 
 
-Source = GetByKey | Search | Traverse | Match
+@dataclass(frozen=True)
+class WordSearch:
+    """Rows of `table` that hold any of `terms`, ranked by BM25 over the whole of their text.
+
+    **The statistics are taken over the rows this read may see**: how rare a word is, and how long a
+    text usually is, are counted after governance and `filters`. Counting over the table instead
+    would let a caller learn how many withheld documents hold a word by watching a score move.
+
+    They come back on every row, because the caller goes on to rank parts of these texts and has to
+    weigh a word as this did: `documents_as` is how many rows there were, and `holding_as` how many
+    held each term, in the order of `terms`. Like `Match.score_as`, they are columns of no table."""
+
+    table: TableRef
+    key_column: str
+    text_columns: tuple[str, ...]
+    """Read as one text, in this order. Nulls are skipped."""
+    terms: tuple[str, ...]
+    """Lower-case runs of letters and digits, at least one: `passages.words.terms` makes them."""
+    score_as: str
+    documents_as: str
+    holding_as: tuple[str, ...]
+    filters: tuple[Comparison, ...] = ()
+    limit: int = 50
+
+
+Source = GetByKey | Search | Traverse | Match | WordSearch
 
 
 def tables_of(source: Source) -> tuple[TableRef, ...]:
@@ -454,7 +479,7 @@ def tables_of(source: Source) -> tuple[TableRef, ...]:
     complete list, and it is complete."""
     if isinstance(source, GetByKey):
         return (source.table,)
-    if isinstance(source, Search):
+    if isinstance(source, (Search, WordSearch)):
         return (source.table,)
     if isinstance(source, Match):
         return (source.table, source.vectors.table) + tuple(

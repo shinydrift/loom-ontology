@@ -38,7 +38,7 @@ def ontology():
 
 @pytest.fixture
 def semantic_ontology(ontology):
-    """The fixture, with `Customer.name` declared semantic.
+    """The fixture, with `Customer.name` declared semantic and read in passages.
 
     Built here rather than in `fixtures/valid` on purpose. That directory is read by sixteen test
     modules, and a `semantic:` there would change what those assert for reasons unrelated to what
@@ -46,7 +46,7 @@ def semantic_ontology(ontology):
     refusal. What every negotiated flag needs is an ontology that demands it, not the *same*
     ontology, so the coverage assertions get one built for them and the shared fixture keeps
     demanding exactly the three it demanded before."""
-    customer = dataclasses.replace(ontology.object_types["Customer"], semantic="name")
+    customer = dataclasses.replace(ontology.object_types["Customer"], semantic="name", passages="name")
     return dataclasses.replace(
         ontology, object_types={**ontology.object_types, "Customer": customer}
     )

@@ -68,6 +68,7 @@ from .._shape import snake_case, suggest
 from ..auth import current_principal
 from ..governance import PolicyProgram, PolicySet
 from ..model import Action, ObjectType
+from ..passages.search import DEFAULT_PASSAGES, MAX_PASSAGES, read_passages, search_passages
 from ..resolver import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, Resolver
 
 if TYPE_CHECKING:
@@ -307,6 +308,9 @@ def build_tools(
         tools.append(_list_tool(resolver, obj, program))
         if matcher is not None and obj.api_name in matcher.stores:
             tools.append(_match_tool(resolver, obj, matcher, program))
+        if obj.passages is not None:
+            tools.append(_search_passages_tool(resolver, obj, program))
+            tools.append(_list_passages_tool(resolver, obj, program))
     if resolver.ontology.link_types:
         tools.append(_traverse_tool(resolver, program))
     if runtime is not None:
@@ -669,6 +673,147 @@ def _match_tool(
             "can be ranked — `embeddedAsOf` says how current the oldest of these is, and a result "
             "marked `stale: true` was ranked against text the row no longer holds, so read its "
             "score as being about an older version of what you are being shown.",
+        )
+        + _withheld(masked),
+        input_schema=schema,
+        handler=handler,
+    )
+
+
+# ---- passages ------------------------------------------------------------------
+
+
+def _passage_limit_schema(what: str) -> dict:
+    return {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": MAX_PASSAGES,
+        "description": f"max passages to {what} (default {DEFAULT_PASSAGES}, maximum {MAX_PASSAGES})",
+    }
+
+
+def _search_passages_tool(
+    resolver: Resolver, obj: ObjectType, program: PolicyProgram | None = None
+) -> ToolSpec:
+    """Where in this type's documents the answer is.
+
+    Named `search_<object>_passages` rather than given a verb of its own, so a client that allows
+    `search_` tools allows this one."""
+    masked = resolver.masked(obj.api_name)
+    filterable = _filterable(obj, masked)
+    reader = f"list_{snake_case(obj.api_name)}_passages"
+    schema = {
+        "type": "object",
+        "properties": {
+            TEXT_ARG: {
+                "type": "string",
+                "minLength": 1,
+                "description": "the words to look for, or a question. Any of the words may match",
+            },
+            "filter": _filter_arg(filterable),
+            "limit": _passage_limit_schema("return"),
+        },
+        "required": [TEXT_ARG],
+        "additionalProperties": False,
+    }
+
+    def handler(args: dict) -> Any:
+        result = search_passages(
+            _reading(resolver, program),
+            obj.api_name,
+            args[TEXT_ARG],
+            args.get("filter") or {},
+            limit=args.get("limit"),
+        )
+        return {
+            "objectType": obj.api_name,
+            "property": result.property,
+            "searchedBy": ["words"],
+            "count": len(result.hits),
+            "masked": list(masked),
+            "passages": [
+                {
+                    "key": json_safe(hit.key),
+                    "title": json_safe(hit.title),
+                    "heading": hit.passage.heading or None,
+                    "position": hit.passage.position,
+                    "of": hit.of,
+                    "text": hit.passage.text,
+                }
+                for hit in result.hits
+            ],
+        }
+
+    narrowed = f" `filter` ({', '.join(filterable)}) narrows which documents are searched." if filterable else ""
+    return ToolSpec(
+        name=f"search_{snake_case(obj.api_name)}_passages",
+        description=_described(
+            obj.status,
+            f"Find the passages of {_subject(obj)} that answer a question, best first. Searches the "
+            f"whole of {obj.passages} and returns only the parts that match, so use this rather than "
+            f"fetching documents to look through." + narrowed + " Each result says which document it "
+            f"is from (`key`, `title`), what it is under (`heading`) and which passage of the "
+            f"document it is (`position`). To read on from there, pass `key`, and `position` as "
+            f"`offset`, to {reader}.",
+        )
+        + _withheld(masked),
+        input_schema=schema,
+        handler=handler,
+    )
+
+
+def _list_passages_tool(
+    resolver: Resolver, obj: ObjectType, program: PolicyProgram | None = None
+) -> ToolSpec:
+    """One document, in order, as much of it at a time as an agent wants to hold."""
+    masked = resolver.masked(obj.api_name)
+    pk = obj.pk_property
+    schema = {
+        "type": "object",
+        "properties": {
+            "key": {**pk.type.json_schema(), "description": f"the {pk.name} of the {obj.api_name}"},
+            "limit": _passage_limit_schema("return"),
+            "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "the position to start from: 0 is the beginning of the document",
+            },
+        },
+        "required": ["key"],
+        "additionalProperties": False,
+    }
+
+    def handler(args: dict) -> Any:
+        offset = args.get("offset") or 0
+        document = read_passages(
+            _reading(resolver, program), obj.api_name, args["key"], limit=args.get("limit"), offset=offset
+        )
+        passages = document.passages if document else ()
+        total = document.total if document else 0
+        return {
+            "objectType": obj.api_name,
+            "property": obj.passages,
+            "key": json_safe(args["key"]),
+            "found": document is not None,
+            "title": json_safe(document.title) if document else None,
+            "count": len(passages),
+            "offset": offset,
+            "total": total,
+            "hasMore": offset + len(passages) < total,
+            "masked": list(masked),
+            "passages": [
+                {"position": p.position, "heading": p.heading or None, "text": p.text} for p in passages
+            ],
+        }
+
+    return ToolSpec(
+        name=f"list_{snake_case(obj.api_name)}_passages",
+        description=_described(
+            obj.status,
+            f"Read {obj.passages} of one {_subject(obj)} a few passages at a time, in order. Start at "
+            f"`offset` 0 for the beginning, or at the `position` of a search result, or a little "
+            f"before it for what leads up to it. `total` is how many passages there are, and "
+            f"`hasMore` says whether any are left.",
         )
         + _withheld(masked),
         input_schema=schema,

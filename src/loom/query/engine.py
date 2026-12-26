@@ -55,6 +55,9 @@ class Capabilities:
     # adapter claims this or it does not have it, and a new adapter that says nothing is described
     # correctly rather than optimistically.
     vector_search: bool = False
+    # False for the same reason: counting whole words takes regular expressions over Unicode text,
+    # and ranking by them takes window functions.
+    word_ranking: bool = False
     native_merge: bool = False  # routing hint, never negotiated — see above
 
 

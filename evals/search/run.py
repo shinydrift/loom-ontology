@@ -48,6 +48,7 @@ objectType:
     - { name: body, type: string, column: body }
   searchable: [path, title]
   semantic: body
+  passages: body
 """
 
 CONFIG = """
@@ -159,7 +160,11 @@ def methods(server) -> dict[str, Search]:
         page = call("match_document", {"text": question, "limit": RESULTS})
         return [Found(m["object"]["path"], m["object"]["body"]) for m in page["matches"]]
 
-    return {"match_ (one vector per document)": match}
+    def passages(question: str) -> list[Found]:
+        page = call("search_document_passages", {"text": question, "limit": RESULTS})
+        return [Found(p["key"], p["text"]) for p in page["passages"]]
+
+    return {"match_ (one vector per document)": match, "search_ passages (words)": passages}
 
 
 def score(search: Search, asked: Sequence[Question]) -> dict[str, float]:

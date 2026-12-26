@@ -69,6 +69,7 @@ from .query.ir import (
     ThroughRef,
     Traverse,
     VectorRef,
+    WordSearch,
 )
 
 DEFAULT_PAGE_SIZE = 50
@@ -101,6 +102,8 @@ _LINK_THROUGH = "lm"  # `lm0`, … — that hop's mapping table, when the link d
 _SCORE_OUTPUT = "_loom_score"
 _STAMP_OUTPUT = "_loom_embedded_at"
 _HASH_OUTPUT = "_loom_source_hash"
+_DOCUMENTS_OUTPUT = "_loom_documents"
+_HOLDING_OUTPUT = "_loom_holding"
 
 
 def _unique(base: str, taken: Container[str]) -> str:
@@ -162,6 +165,18 @@ class MatchResult:
         `embedded_as_of` already draws between `loom embed`'s sidecar-wide number and this
         envelope's per-page one."""
         return sum(1 for m in self.matches if m.stale)
+
+
+@dataclass(frozen=True)
+class WordRanking:
+    """The documents with most to say about some words, and what weighs each word.
+
+    `documents` is how many this caller may see after filtering, and `holding` how many of those
+    hold each word. A row carries its key, its title if nothing withholds it, and its whole text."""
+
+    rows: tuple[dict, ...] = ()
+    documents: int = 0
+    holding: tuple[int, ...] = ()
 
 
 _REVERSED_CARDINALITY = {"many_to_one": "one_to_many", "one_to_many": "many_to_one"}
@@ -448,7 +463,66 @@ class Resolver:
             embedded_as_of=oldest(stamps),
         )
 
+    def rank_by_words(
+        self,
+        object_type: str,
+        terms: Sequence[str],
+        filters: Mapping[str, Any] | None = None,
+        limit: int = DEFAULT_PAGE_SIZE,
+    ) -> WordRanking:
+        """The rows whose text holds any of these words, the best match first.
+
+        The filters are `search`'s, and narrow before anything is ranked or counted. A document's
+        title counts as part of its text, so one named after the topic is found by it."""
+        obj, prop = self.passages_of(object_type)
+        shown = {c.output: c for c in self._projection(obj, _TARGET)}
+        columns = tuple(shown[n] for n in dict.fromkeys((obj.primary_key, obj.title, prop.name)) if n in shown)
+        title = obj.properties[obj.title]
+        texts = [title.column] if title.type.kind == "string" and title.name in shown else []
+        taken = set(obj.properties)
+        score_as = _unique(_SCORE_OUTPUT, taken)
+        documents_as = _unique(_DOCUMENTS_OUTPUT, taken)
+        holding_as = tuple(_unique(f"{_HOLDING_OUTPUT}_{i}", taken) for i in range(len(terms)))
+        rows = self._run(
+            Project(
+                source=WordSearch(
+                    table=self._table(obj, _TARGET),
+                    key_column=obj.pk_property.column,
+                    text_columns=tuple(dict.fromkeys([*texts, prop.column])),
+                    terms=tuple(terms),
+                    score_as=score_as,
+                    documents_as=documents_as,
+                    holding_as=holding_as,
+                    filters=self._filters(obj, filters or {}),
+                    limit=self._page_size(limit),
+                ),
+                columns=columns,
+            )
+        )
+        if not rows:
+            return WordRanking(holding=(0,) * len(terms))
+        names = [c.output for c in columns]
+        return WordRanking(
+            rows=tuple({**{n: row[n] for n in names}, prop.name: row[prop.name] or ""} for row in rows),
+            documents=rows[0][documents_as],
+            holding=tuple(rows[0][name] for name in holding_as),
+        )
+
     # ---- model lookups ---------------------------------------------------------
+
+    def passages_of(self, object_type: str) -> tuple[ObjectType, Property]:
+        """This type and the property it is read in passages by, or the refusal if there is none."""
+        obj = self._object(object_type)
+        prop = obj.passages_property
+        if prop is None:
+            declared = ", ".join(
+                sorted(o.api_name for o in self.ontology.object_types.values() if o.passages)
+            )
+            raise ResolverError(
+                f"'{object_type}' declares no 'passages:' property, so it has no text to search or "
+                f"read in passages (types that do: {declared or 'none'})"
+            )
+        return obj, prop
 
     def links_of(self, object_type: str) -> list[LinkDirection]:
         """Every named hop out of an object type, both declared and reverse directions."""

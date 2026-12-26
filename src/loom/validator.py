@@ -93,6 +93,18 @@ def _validate_tool_names(loaded: _Loaded, diag: Diagnostics) -> None:
         else:
             seen[tool] = obj.api_name
 
+    # `passages:` adds two tools of its own, so `Policy` with it and a type called `PolicyPassages`
+    # would both generate `search_policy_passages`.
+    for obj in loaded.objects.values():
+        clash = seen.get(f"{snake_case(obj.api_name)}_passages")
+        if obj.passages is not None and clash is not None:
+            diag.error(
+                f"objectType '{obj.api_name}' declares 'passages:', which generates the tools "
+                f"'search_{snake_case(clash)}' and 'list_{snake_case(clash)}' — the names objectType "
+                f"'{clash}' already generates",
+                obj.loc,
+            )
+
 
 def validate(loaded: _Loaded, diag: Diagnostics) -> None:
     _validate_identifiers(loaded, diag)
@@ -164,6 +176,21 @@ def _validate_object(obj: ObjectType, diag: Diagnostics) -> None:
                 f"semantic property '{obj.semantic}' is {prop.type.kind}, and only a string may be "
                 "embedded — a ranking needs prose to rank, and an ordered or closed type is "
                 "answered exactly by a filter",
+                loc,
+            )
+
+    if obj.passages is not None:
+        prop = props.get(obj.passages)
+        if prop is None:
+            diag.error(
+                f"passages property '{obj.passages}' is not a declared property",
+                loc,
+                suggest(obj.passages, props),
+            )
+        elif prop.type.kind != "string":
+            diag.error(
+                f"passages property '{obj.passages}' is {prop.type.kind}, and only a string holds a "
+                "text to split into passages",
                 loc,
             )
 
