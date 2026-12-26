@@ -199,7 +199,8 @@ def build_server(ontology: Ontology, config: LoomConfig, catalogs: Mapping[str, 
         # never attest one, and finding that out per call would be a server that started and then
         # failed every read. `select(None)` is the same function `loom query` refuses through, so
         # there is one sentence and one place it comes from.
-        reads.program.select(None)
+        # What a caller may write only matters to a server that can write.
+        (reads.program if writes is not None else reads.program.for_reading()).select(None)
     server = LoomMCPServer.from_resolver(
         # The announcing pair builds the tool set: masks, which every caller shares, and nothing
         # that can read a row. `program` is what the handlers select with, per call.

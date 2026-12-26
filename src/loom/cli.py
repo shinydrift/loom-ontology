@@ -22,6 +22,7 @@ import contextlib
 import json
 import sys
 import tempfile
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1225,15 +1226,28 @@ def _governance_mode(resolver) -> list[str]:
         for name in resolver.ontology.object_types
         if resolver.policies.filtered_by(name)
     ]
-    if not withheld and not filtered:
+    limited = [
+        f"{name} (by {', '.join(by for by, _ in resolver.policies.write_rules_for(name))})"
+        for name in resolver.ontology.object_types
+        if resolver.policies.write_rules_for(name)
+    ]
+    if not withheld and not filtered and not limited:
         return []
     what = []
     if withheld:
         what.append(f"withhold {'; '.join(withheld)}")
     if filtered:
         what.append(f"filter the rows of {'; '.join(filtered)}")
-    conditional = [p.name for p in resolver.policies.policies if p.conditional]
+    if limited:
+        what.append(f"limit what may be written to {'; '.join(limited)}")
+    # Only a policy that decides a *read* per caller makes `loom query` refuse this config.
+    conditional = [
+        p.name for p in resolver.policies.policies if p.rows and replace(p, writes=None).conditional
+    ]
     scope = (
+        "  (checked on every change, against the row it would leave; reads are not affected)"
+        if limited and not withheld and not filtered
+        else
         "  (deployment-wide — every caller of this server is filtered the same way, and `loom query` "
         "against this config is filtered identically)"
         if not conditional
