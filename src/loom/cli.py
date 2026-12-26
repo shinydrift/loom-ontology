@@ -1250,15 +1250,16 @@ def _transport_mode(config) -> list[str]:
     """What a socket changes, said where somebody starting the server will read it.
 
     Nothing for stdio, which has no address and one client. For HTTP, the two facts a person cannot
-    infer from "10 tools": where it is, and that it answers one call at a time. The second is a
+    infer from "10 tools": where it is, and how many calls it answers at once. The second is a
     scaling claim, and a server that makes it silently is a support ticket."""
     mcp = config.mcp
     if mcp.transport != "http":
         return []
     lines = [f"listening on {mcp.address()} · cleartext HTTP, no TLS — terminate it in front"]
     lines.append(
-        "one call at a time · tool calls are serialized, so a slow query blocks the server rather "
-        "than queueing beside another"
+        "one call at a time · mcp.concurrent_reads is 1, so a slow query makes every other call wait"
+        if mcp.concurrent_reads == 1
+        else f"up to {mcp.concurrent_reads} reads at a time · changes run one at a time"
     )
     if not mcp.is_loopback:
         lines.append(

@@ -9,20 +9,20 @@ processes: two `Resolver`s, two `ActionRuntime`s, two DuckDB connections, and no
 anything about sharing. Over HTTP they are one of each, and the questions that were unreachable
 become a config away —
 
-- `DuckDBEngine` holds one connection and registers every scan under `t0` / `t1` / `m0`, which are
-  constants in `resolver.py` and therefore the *same three names* for every object type in every
-  ontology. Two overlapping reads do not merely contend, they overwrite each other's relation.
+- Every read registers its tables under `t0` / `t1` / `m0`, which are constants in `resolver.py` and
+  therefore the *same three names* for every object type in every ontology. Two overlapping reads
+  must not see each other's.
 - One `ActionRuntime` and one `Resolver` serve every caller for the life of the process.
 
-Both are safe because a served process answers one tool call at a time — see `build_mcp_server`,
-whose premise `test_mcp_registry.py` asserts structurally. The tests below are the other half of
-that claim: overlapping callers, and answers that are still each caller's own.
+Reads overlap and changes do not; `build_mcp_server` says why and `test_concurrent_calls.py` proves
+it without a socket. The tests below are the other half of that claim: overlapping callers over a
+real one, and answers that are still each caller's own.
 
 **What is still not here: a conflict produced by a real race.** M4's first slice recorded that as
 "nothing a client can schedule over stdio reaches inside a spawned process", and that reason does
 not survive this transport — the MCP SDK dispatches tool calls concurrently, so HTTP demonstrably
 *can* carry an interleave. The reason it is still not producible is now narrower and worth stating
-correctly: the served process **serializes**, so no two served runs overlap at all; and a competing
+correctly: the served process runs changes one at a time, so no two served runs overlap at all; and a competing
 commit from outside the process would still have to land inside the window between one attempt's
 read and its write, three attempts running, which nothing outside the process can schedule without
 the hook M3 declined to add ("a hook nothing in production calls is a hook that drifts"). So the
@@ -260,10 +260,9 @@ def test_a_bad_link_is_an_error_result_the_agent_can_recover_from(session):
 def test_overlapping_reads_do_not_answer_with_each_others_rows(served):
     """The `t0` hazard, aimed at directly.
 
-    Two clients read two *different* object types at once. The aliases they compile to are the same
-    three constants, and the relation registration that binds them is on one shared connection — so
-    if a call could be suspended between `con.register` and `con.execute`, a Customer read would
-    come back holding Orders. Each round is a fresh pair of overlapping requests, and every answer
+    Two clients read two *different* object types at once, and the aliases they compile to are the
+    same three constants. If they shared a connection, a Customer read could come back holding
+    Orders. Each round is a fresh pair of overlapping requests, and every answer
     has to be the one its own caller asked for."""
     rounds = 4
     for _ in range(rounds):
@@ -512,6 +511,5 @@ def test_every_human_facing_line_goes_to_stderr(served):
     assert "18 tool(s) over http" in banner
     assert f"listening on {served.url}" in banner
     assert f"every run recorded as actor '{ACTOR}'" in banner
-    # The scaling claim, said rather than discovered. A server that quietly answers one request at a
-    # time is a support ticket.
-    assert "one call at a time" in banner
+    # The scaling claim, said rather than discovered.
+    assert "up to 4 reads at a time · changes run one at a time" in banner
