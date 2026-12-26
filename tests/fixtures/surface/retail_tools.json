@@ -1,0 +1,1680 @@
+[
+ {
+  "name": "get_customer",
+  "description": "Fetch one Customer \u2014 A person or company that buys from us by its customerId.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string",
+     "description": "the customerId of the Customer"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "search_customer",
+  "description": "Search Customer \u2014 A person or company that buys from us by name, tier, ltv.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "filter": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "anyOf": [
+        {
+         "type": "string",
+         "description": "case-insensitive substring match on name"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string"
+          },
+          "gte": {
+           "type": "string"
+          },
+          "lt": {
+           "type": "string"
+          },
+          "lte": {
+           "type": "string"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "name equals any of these"
+          },
+          "contains": {
+           "type": "string",
+           "description": "case-insensitive substring"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on name, ANDed"
+        }
+       ]
+      },
+      "tier": {
+       "anyOf": [
+        {
+         "type": "string",
+         "enum": [
+          "bronze",
+          "silver",
+          "gold",
+          "closed"
+         ],
+         "description": "exact match on tier"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string",
+             "enum": [
+              "bronze",
+              "silver",
+              "gold",
+              "closed"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string",
+             "enum": [
+              "bronze",
+              "silver",
+              "gold",
+              "closed"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "bronze",
+               "silver",
+               "gold",
+               "closed"
+              ]
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "tier equals any of these"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on tier, ANDed"
+        }
+       ]
+      },
+      "ltv": {
+       "anyOf": [
+        {
+         "type": "number",
+         "description": "exact match on ltv"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "number"
+          },
+          "gte": {
+           "type": "number"
+          },
+          "lt": {
+           "type": "number"
+          },
+          "lte": {
+           "type": "number"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "ltv equals any of these"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on ltv, ANDed"
+        }
+       ]
+      }
+     },
+     "additionalProperties": false,
+     "description": "property filters, ANDed together"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_customer",
+  "description": "List Customer \u2014 A person or company that buys from us, ordered by customerId.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_daily_sales_performance",
+  "description": "Fetch one Daily Sales Performance \u2014 Precomputed daily order revenue and volume, with refresh and source provenance by its salesDate.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string",
+     "format": "date",
+     "description": "the salesDate of the DailySalesPerformance"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "search_daily_sales_performance",
+  "description": "Search Daily Sales Performance \u2014 Precomputed daily order revenue and volume, with refresh and source provenance by salesDate, grossSales, sourceTable.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "filter": {
+     "type": "object",
+     "properties": {
+      "salesDate": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date",
+         "description": "exact match on salesDate"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string",
+           "format": "date"
+          },
+          "gte": {
+           "type": "string",
+           "format": "date"
+          },
+          "lt": {
+           "type": "string",
+           "format": "date"
+          },
+          "lte": {
+           "type": "string",
+           "format": "date"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "format": "date"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "salesDate equals any of these"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on salesDate, ANDed"
+        }
+       ]
+      },
+      "grossSales": {
+       "anyOf": [
+        {
+         "type": "string",
+         "description": "exact match on grossSales"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string",
+             "description": "decimal(14,2)"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string",
+             "description": "decimal(14,2)"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string",
+           "description": "decimal(14,2)"
+          },
+          "gte": {
+           "type": "string",
+           "description": "decimal(14,2)"
+          },
+          "lt": {
+           "type": "string",
+           "description": "decimal(14,2)"
+          },
+          "lte": {
+           "type": "string",
+           "description": "decimal(14,2)"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "description": "decimal(14,2)"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "grossSales equals any of these"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on grossSales, ANDed"
+        }
+       ]
+      },
+      "sourceTable": {
+       "anyOf": [
+        {
+         "type": "string",
+         "description": "case-insensitive substring match on sourceTable"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string"
+          },
+          "gte": {
+           "type": "string"
+          },
+          "lt": {
+           "type": "string"
+          },
+          "lte": {
+           "type": "string"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "sourceTable equals any of these"
+          },
+          "contains": {
+           "type": "string",
+           "description": "case-insensitive substring"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on sourceTable, ANDed"
+        }
+       ]
+      }
+     },
+     "additionalProperties": false,
+     "description": "property filters, ANDed together"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_daily_sales_performance",
+  "description": "List Daily Sales Performance \u2014 Precomputed daily order revenue and volume, with refresh and source provenance, ordered by salesDate.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_order",
+  "description": "Fetch one Order \u2014 A single purchase placed by a customer by its orderId.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string",
+     "description": "the orderId of the Order"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "search_order",
+  "description": "Search Order \u2014 A single purchase placed by a customer by orderId, total.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "filter": {
+     "type": "object",
+     "properties": {
+      "orderId": {
+       "anyOf": [
+        {
+         "type": "string",
+         "description": "case-insensitive substring match on orderId"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string"
+          },
+          "gte": {
+           "type": "string"
+          },
+          "lt": {
+           "type": "string"
+          },
+          "lte": {
+           "type": "string"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "orderId equals any of these"
+          },
+          "contains": {
+           "type": "string",
+           "description": "case-insensitive substring"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on orderId, ANDed"
+        }
+       ]
+      },
+      "total": {
+       "anyOf": [
+        {
+         "type": "string",
+         "description": "exact match on total"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string",
+             "description": "decimal(12,2)"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string",
+             "description": "decimal(12,2)"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string",
+           "description": "decimal(12,2)"
+          },
+          "gte": {
+           "type": "string",
+           "description": "decimal(12,2)"
+          },
+          "lt": {
+           "type": "string",
+           "description": "decimal(12,2)"
+          },
+          "lte": {
+           "type": "string",
+           "description": "decimal(12,2)"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "description": "decimal(12,2)"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "total equals any of these"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on total, ANDed"
+        }
+       ]
+      }
+     },
+     "additionalProperties": false,
+     "description": "property filters, ANDed together"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_order",
+  "description": "List Order \u2014 A single purchase placed by a customer, ordered by orderId.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_support_ticket",
+  "description": "Fetch one Support ticket \u2014 A message a customer sent us about an order or their account by its ticketId.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string",
+     "description": "the ticketId of the SupportTicket"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "search_support_ticket",
+  "description": "Search Support ticket \u2014 A message a customer sent us about an order or their account by status, openedAt, body.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "filter": {
+     "type": "object",
+     "properties": {
+      "status": {
+       "anyOf": [
+        {
+         "type": "string",
+         "enum": [
+          "open",
+          "waiting",
+          "resolved"
+         ],
+         "description": "exact match on status"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string",
+             "enum": [
+              "open",
+              "waiting",
+              "resolved"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string",
+             "enum": [
+              "open",
+              "waiting",
+              "resolved"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "open",
+               "waiting",
+               "resolved"
+              ]
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "status equals any of these"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on status, ANDed"
+        }
+       ]
+      },
+      "openedAt": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date-time",
+         "description": "exact match on openedAt"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date-time"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date-time"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "gte": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "lt": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "lte": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "format": "date-time"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "openedAt equals any of these"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on openedAt, ANDed"
+        }
+       ]
+      },
+      "body": {
+       "anyOf": [
+        {
+         "type": "string",
+         "description": "case-insensitive substring match on body"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string"
+          },
+          "gte": {
+           "type": "string"
+          },
+          "lt": {
+           "type": "string"
+          },
+          "lte": {
+           "type": "string"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "body equals any of these"
+          },
+          "contains": {
+           "type": "string",
+           "description": "case-insensitive substring"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on body, ANDed"
+        }
+       ]
+      }
+     },
+     "additionalProperties": false,
+     "description": "property filters, ANDed together"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_support_ticket",
+  "description": "List Support ticket \u2014 A message a customer sent us about an order or their account, ordered by ticketId.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "match_support_ticket",
+  "description": "Rank Support ticket \u2014 A message a customer sent us about an order or their account by how close body is in meaning to your words. Use this when the answer is in the text but you do not know the data's wording \u2014 search_support_ticket finds rows that *say* a word, this finds rows that *mean* one. Narrow first with `filter` (status, openedAt, body) \u2014 the filters apply *before* the ranking, so a filtered call ranks fewer rows rather than re-ranking the ones you kept. Narrow by a linked object with `via` (about, raisedBy) \u2014 `via: {about: {...}}` keeps a SupportTicket only if at least one object on the other end of that link matches, and an empty `{}` keeps the ones that have any. Each result carries a `score` beside the object, nearest first: it is a cosine similarity, comparable between rows and between calls of this deployment and meaningless against any other model. Only rows that have been embedded can be ranked \u2014 `embeddedAsOf` says how current the oldest of these is, and a result marked `stale: true` was ranked against text the row no longer holds, so read its score as being about an older version of what you are being shown.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "minLength": 1,
+     "description": "what you are looking for, in your own words \u2014 ranked against SupportTicket.body by meaning, not by the words matching"
+    },
+    "filter": {
+     "type": "object",
+     "properties": {
+      "status": {
+       "anyOf": [
+        {
+         "type": "string",
+         "enum": [
+          "open",
+          "waiting",
+          "resolved"
+         ],
+         "description": "exact match on status"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string",
+             "enum": [
+              "open",
+              "waiting",
+              "resolved"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string",
+             "enum": [
+              "open",
+              "waiting",
+              "resolved"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "open",
+               "waiting",
+               "resolved"
+              ]
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "status equals any of these"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on status, ANDed"
+        }
+       ]
+      },
+      "openedAt": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date-time",
+         "description": "exact match on openedAt"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date-time"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date-time"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "gte": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "lt": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "lte": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "format": "date-time"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "openedAt equals any of these"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on openedAt, ANDed"
+        }
+       ]
+      },
+      "body": {
+       "anyOf": [
+        {
+         "type": "string",
+         "description": "case-insensitive substring match on body"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "eq": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ne": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "gt": {
+           "type": "string"
+          },
+          "gte": {
+           "type": "string"
+          },
+          "lt": {
+           "type": "string"
+          },
+          "lte": {
+           "type": "string"
+          },
+          "in": {
+           "type": "array",
+           "items": {
+            "anyOf": [
+             {
+              "type": "string"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "minItems": 1,
+           "description": "body equals any of these"
+          },
+          "contains": {
+           "type": "string",
+           "description": "case-insensitive substring"
+          }
+         },
+         "additionalProperties": false,
+         "minProperties": 1,
+         "description": "comparisons on body, ANDed"
+        }
+       ]
+      }
+     },
+     "additionalProperties": false,
+     "description": "property filters, ANDed together"
+    },
+    "via": {
+     "type": "object",
+     "properties": {
+      "about": {
+       "type": "object",
+       "properties": {
+        "orderId": {
+         "anyOf": [
+          {
+           "type": "string",
+           "description": "case-insensitive substring match on orderId"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "eq": {
+             "anyOf": [
+              {
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "ne": {
+             "anyOf": [
+              {
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "gt": {
+             "type": "string"
+            },
+            "gte": {
+             "type": "string"
+            },
+            "lt": {
+             "type": "string"
+            },
+            "lte": {
+             "type": "string"
+            },
+            "in": {
+             "type": "array",
+             "items": {
+              "anyOf": [
+               {
+                "type": "string"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "minItems": 1,
+             "description": "orderId equals any of these"
+            },
+            "contains": {
+             "type": "string",
+             "description": "case-insensitive substring"
+            }
+           },
+           "additionalProperties": false,
+           "minProperties": 1,
+           "description": "comparisons on orderId, ANDed"
+          }
+         ]
+        },
+        "total": {
+         "anyOf": [
+          {
+           "type": "string",
+           "description": "exact match on total"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "eq": {
+             "anyOf": [
+              {
+               "type": "string",
+               "description": "decimal(12,2)"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "ne": {
+             "anyOf": [
+              {
+               "type": "string",
+               "description": "decimal(12,2)"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "gt": {
+             "type": "string",
+             "description": "decimal(12,2)"
+            },
+            "gte": {
+             "type": "string",
+             "description": "decimal(12,2)"
+            },
+            "lt": {
+             "type": "string",
+             "description": "decimal(12,2)"
+            },
+            "lte": {
+             "type": "string",
+             "description": "decimal(12,2)"
+            },
+            "in": {
+             "type": "array",
+             "items": {
+              "anyOf": [
+               {
+                "type": "string",
+                "description": "decimal(12,2)"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "minItems": 1,
+             "description": "total equals any of these"
+            }
+           },
+           "additionalProperties": false,
+           "minProperties": 1,
+           "description": "comparisons on total, ANDed"
+          }
+         ]
+        }
+       },
+       "additionalProperties": false,
+       "description": "Order filters, ANDed \u2014 keeps a SupportTicket only if at least one Order it links to by 'about' matches. {} keeps the ones that have any"
+      },
+      "raisedBy": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "anyOf": [
+          {
+           "type": "string",
+           "description": "case-insensitive substring match on name"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "eq": {
+             "anyOf": [
+              {
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "ne": {
+             "anyOf": [
+              {
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "gt": {
+             "type": "string"
+            },
+            "gte": {
+             "type": "string"
+            },
+            "lt": {
+             "type": "string"
+            },
+            "lte": {
+             "type": "string"
+            },
+            "in": {
+             "type": "array",
+             "items": {
+              "anyOf": [
+               {
+                "type": "string"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "minItems": 1,
+             "description": "name equals any of these"
+            },
+            "contains": {
+             "type": "string",
+             "description": "case-insensitive substring"
+            }
+           },
+           "additionalProperties": false,
+           "minProperties": 1,
+           "description": "comparisons on name, ANDed"
+          }
+         ]
+        },
+        "tier": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "bronze",
+            "silver",
+            "gold",
+            "closed"
+           ],
+           "description": "exact match on tier"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "eq": {
+             "anyOf": [
+              {
+               "type": "string",
+               "enum": [
+                "bronze",
+                "silver",
+                "gold",
+                "closed"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "ne": {
+             "anyOf": [
+              {
+               "type": "string",
+               "enum": [
+                "bronze",
+                "silver",
+                "gold",
+                "closed"
+               ]
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "in": {
+             "type": "array",
+             "items": {
+              "anyOf": [
+               {
+                "type": "string",
+                "enum": [
+                 "bronze",
+                 "silver",
+                 "gold",
+                 "closed"
+                ]
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "minItems": 1,
+             "description": "tier equals any of these"
+            }
+           },
+           "additionalProperties": false,
+           "minProperties": 1,
+           "description": "comparisons on tier, ANDed"
+          }
+         ]
+        },
+        "ltv": {
+         "anyOf": [
+          {
+           "type": "number",
+           "description": "exact match on ltv"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "eq": {
+             "anyOf": [
+              {
+               "type": "number"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "ne": {
+             "anyOf": [
+              {
+               "type": "number"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "gt": {
+             "type": "number"
+            },
+            "gte": {
+             "type": "number"
+            },
+            "lt": {
+             "type": "number"
+            },
+            "lte": {
+             "type": "number"
+            },
+            "in": {
+             "type": "array",
+             "items": {
+              "anyOf": [
+               {
+                "type": "number"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "minItems": 1,
+             "description": "ltv equals any of these"
+            }
+           },
+           "additionalProperties": false,
+           "minProperties": 1,
+           "description": "comparisons on ltv, ANDed"
+          }
+         ]
+        }
+       },
+       "additionalProperties": false,
+       "description": "Customer filters, ANDed \u2014 keeps a SupportTicket only if at least one Customer it links to by 'raisedBy' matches. {} keeps the ones that have any"
+      }
+     },
+     "additionalProperties": false,
+     "description": "narrow by the objects on the other end of a declared link, ANDed with `filter`"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "traverse",
+  "description": "Follow one declared link from an object to the objects on the other end. Available routes: from Customer: orders -> Order (one_to_many), supportTickets -> SupportTicket (one_to_many); from Order: tickets -> SupportTicket (one_to_many), placedBy -> Customer (many_to_one); from SupportTicket: about -> Order (many_to_one), raisedBy -> Customer (many_to_one).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "objectType": {
+     "type": "string",
+     "enum": [
+      "Customer",
+      "Order",
+      "SupportTicket"
+     ],
+     "description": "the object type you are starting from"
+    },
+    "key": {
+     "type": [
+      "string",
+      "integer"
+     ],
+     "description": "primary key of the object you are starting from"
+    },
+    "link": {
+     "type": "string",
+     "description": "the link to follow. Available: from Customer: orders -> Order (one_to_many), supportTickets -> SupportTicket (one_to_many); from Order: tickets -> SupportTicket (one_to_many), placedBy -> Customer (many_to_one); from SupportTicket: about -> Order (many_to_one), raisedBy -> Customer (many_to_one)"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 500,
+     "description": "max rows to return (default 50, maximum 500)"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "rows to skip, for paging"
+    }
+   },
+   "required": [
+    "objectType",
+    "key",
+    "link"
+   ],
+   "additionalProperties": false
+  }
+ }
+]

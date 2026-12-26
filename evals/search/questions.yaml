@@ -1,0 +1,280 @@
+# Questions about Loom's own documentation, each with the place that answers it.
+#
+# The documents are docs/**/*.md as they are in this checkout: long, real, and close enough to each
+# other that finding the right one is not trivial.
+#
+# kind: words    the question uses the document's own terms, so an exact word should find it
+#       meaning  the question avoids them, so only the meaning can
+# answers:       any one of them counts. `quote` is copied from the document, and
+#                tests/test_search_eval.py fails when an edit removes it.
+#
+# Write new questions before looking at what a search returns, and do not reword one that fails.
+
+- question: What happens to a load whose rows share a duplicate_key?
+  kind: words
+  answers:
+    - { doc: guide/loading-data.md, quote: "which of two rows sharing a key to set aside is a decision the source does not contain" }
+    - { doc: spec/06-project-config.md, quote: "choosing which of two rows sharing a key survives is a decision the file does not contain" }
+- question: What does the empty_replace refusal protect against?
+  kind: words
+  answers:
+    - { doc: guide/loading-data.md, quote: "a replace with nothing in it empties the table" }
+- question: Can an agent start a bulk import itself?
+  kind: meaning
+  answers:
+    - { doc: guide/loading-data.md, quote: "is not something an agent can reach, structurally" }
+    - { doc: spec/06-project-config.md, quote: "a verb that writes an arbitrary batch is not a declared single-object action" }
+- question: If the third table in a nightly run fails, are the first two undone?
+  kind: meaning
+  answers:
+    - { doc: guide/loading-data.md, quote: "the loads before it are landed and stay landed" }
+- question: Why does a sequence manifest that supplies only some entries get refused?
+  kind: words
+  answers:
+    - { doc: guide/loading-data.md, quote: "Loading two of three tables and reporting success is the failure this exists to prevent" }
+- question: Our job timed out and sent the same file twice. Will the numbers be doubled?
+  kind: meaning
+  answers:
+    - { doc: guide/loading-data.md, quote: "a pipeline that times out and retries is told it already ran" }
+    - { doc: spec/06-project-config.md, quote: "that is one load happening twice" }
+- question: Which column type changes count as physical-safe?
+  kind: words
+  answers:
+    - { doc: guide/migrations.md, quote: "is Iceberg's promotion set and not a wider one" }
+- question: Is there a way to push through a risky schema change anyway?
+  kind: meaning
+  answers:
+    - { doc: guide/migrations.md, quote: "because forcing it wouldn't make it safe" }
+- question: What does status partial mean in _loom_meta.applied?
+  kind: words
+  answers:
+    - { doc: guide/migrations.md, quote: "the lake is between two specs and someone has to look" }
+- question: Will the tool ever delete a field that nobody described?
+  kind: meaning
+  answers:
+    - { doc: guide/migrations.md, quote: "a column no property mentions is someone else's data" }
+    - { doc: roadmap/m02-migration-engine.md, quote: "Loom never proposes a drop" }
+- question: Does undoing a schema change also throw away records saved since?
+  kind: meaning
+  answers:
+    - { doc: guide/migrations.md, quote: "Rows written since are not Loom's to throw away" }
+    - { doc: spec/09-loom-meta.md, quote: "Rows written since the version being restored are nobody's to throw away" }
+- question: When is it safe to remove renamedFrom from the spec?
+  kind: words
+  answers:
+    - { doc: guide/migrations.md, quote: "stays in the file afterwards" }
+    - { doc: spec/02-object-type.md, quote: "outlives its migration and Loom will never tell you to remove it" }
+- question: What if both the old and the new column exist when a rename is planned?
+  kind: words
+  answers:
+    - { doc: spec/02-object-type.md, quote: "A rename target that already exists is either a mistake or a half-finished migration" }
+    - { doc: guide/migrations.md, quote: "That last one is a rename target that already exists" }
+- question: Can a rule stop two people reserving the same space at the same time?
+  kind: meaning
+  answers:
+    - { doc: guide/actions.md, quote: "is not a rule you can write" }
+    - { doc: roadmap/backlog.md, quote: "is not expressible, and neither is the cross-object one beside it" }
+- question: How many attempts does an action make after a conflict?
+  kind: words
+  answers:
+    - { doc: guide/actions.md, quote: "retrying up to three times" }
+    - { doc: spec/04-action.md, quote: "A conflict is retried inside the run, up to three times" }
+- question: Somebody else saved an unrelated record in the same table while mine was in progress. Does that matter?
+  kind: meaning
+  answers:
+    - { doc: spec/04-action.md, quote: "a commit anywhere in the table conflicts with a run that had nothing to do with it" }
+    - { doc: guide/actions.md, quote: "including one to a row it never touched" }
+- question: What does ambiguous_key mean?
+  kind: words
+  answers:
+    - { doc: spec/04-action.md, quote: "A key matching more than one row is refused" }
+- question: Can I create something that points at a client who does not exist?
+  kind: meaning
+  answers:
+    - { doc: spec/04-action.md, quote: "creates an Order whose `placedBy` traverses to nothing" }
+    - { doc: roadmap/backlog.md, quote: "left an Order whose `placedBy` traverses to nothing" }
+- question: Which failure code is the only retryable one?
+  kind: words
+  answers:
+    - { doc: spec/04-action.md, quote: "the one retryable code" }
+- question: What is stored in the audit trail about attempts that were turned down?
+  kind: meaning
+  answers:
+    - { doc: guide/quickstart.md, quote: "a log of successes cannot say who *tried*" }
+    - { doc: status.md, quote: "an audit trail of successes cannot say who *tried*" }
+- question: Why is there no retention window for _loom_meta.edits?
+  kind: words
+  answers:
+    - { doc: spec/09-loom-meta.md, quote: "Expire records and it means two things" }
+    - { doc: spec/open-edges.md, quote: "It would make an expired record and a lost one the same sight" }
+- question: How could someone's personal details be removed from the history without breaking it?
+  kind: meaning
+  answers:
+    - { doc: spec/09-loom-meta.md, quote: "The answer that keeps the invariant is a **redaction in place**" }
+    - { doc: spec/open-edges.md, quote: "is a **redaction in place** — keep the row" }
+    - { doc: roadmap/backlog.md, quote: "a command that *redacts* records in place" }
+- question: What does source_fingerprint in _loom_meta.loads hold?
+  kind: words
+  answers:
+    - { doc: spec/09-loom-meta.md, quote: "sha256 of its bytes" }
+- question: Does trying out an import leave any trace behind?
+  kind: meaning
+  answers:
+    - { doc: spec/09-loom-meta.md, quote: "Asking whether a load would work must not write to the lake" }
+- question: What does content_hash cover?
+  kind: words
+  answers:
+    - { doc: spec/09-loom-meta.md, quote: "covers the spec's YAML only" }
+- question: Is null == null true in a validation rule?
+  kind: words
+  answers:
+    - { doc: spec/05-expressions.md, quote: "This is deliberately not SQL's three-valued logic" }
+- question: Can I insert a value into the middle of a piece of text with curly braces?
+  kind: meaning
+  answers:
+    - { doc: spec/05-expressions.md, quote: "is a load error, not a template" }
+- question: Which functions are on the expression allow-list?
+  kind: words
+  answers:
+    - { doc: spec/05-expressions.md, quote: "**Function allow-list (only these):**" }
+- question: Are cents lost to rounding when amounts are added up?
+  kind: meaning
+  answers:
+    - { doc: spec/05-expressions.md, quote: "never passes through binary floating point" }
+- question: Can personnel staff see a sensitive field that other colleagues cannot?
+  kind: meaning
+  answers:
+    - { doc: spec/06-project-config.md, quote: "*HR sees `ssn` and nobody else does* is still served by two deployments" }
+    - { doc: roadmap/m06-attested-identity.md, quote: "keeps M5's answer: two deployments" }
+- question: Why is mask beside when refused?
+  kind: words
+  answers:
+    - { doc: spec/06-project-config.md, quote: "A per-caller announcement means a tool set assembled per caller" }
+    - { doc: roadmap/m06-attested-identity.md, quote: "A per-caller mask therefore has three possible spellings" }
+- question: What happens when a token is missing a claim that a guard names?
+  kind: words
+  answers:
+    - { doc: spec/06-project-config.md, quote: "it fails in the withholding direction" }
+    - { doc: roadmap/m06-attested-identity.md, quote: "an undecided guard **applies** the policy" }
+- question: Will a person be told that an entry was hidden from them?
+  kind: meaning
+  answers:
+    - { doc: spec/06-project-config.md, quote: "a withheld row is simply **absent**" }
+    - { doc: status.md, quote: "so a withheld row is simply absent" }
+    - { doc: guide/dashboard.md, quote: "a withheld row is indistinguishable from an absent one" }
+- question: Can a mask withhold a primary key?
+  kind: words
+  answers:
+    - { doc: spec/06-project-config.md, quote: "every surface addresses a row by it" }
+- question: Can lower() or len() be used in a rows predicate?
+  kind: words
+  answers:
+    - { doc: spec/06-project-config.md, quote: "are **refused at load, naming the node**" }
+- question: Can I trust a login header that my gateway adds?
+  kind: meaning
+  answers:
+    - { doc: roadmap/m06-attested-identity.md, quote: "There is no trusted-proxy mode and none is coming" }
+    - { doc: status.md, quote: "trusted-proxy mode and none is coming" }
+- question: Why does mcp.auth accept only asymmetric algorithms?
+  kind: words
+  answers:
+    - { doc: roadmap/m06-attested-identity.md, quote: "because a symmetric algorithm verifies with the key that signs" }
+- question: How often can unknown signing keys make the server contact the login provider?
+  kind: meaning
+  answers:
+    - { doc: roadmap/m06-attested-identity.md, quote: "rate-limited to once a minute" }
+- question: Why is mcp.writes refused on a non-loopback bind?
+  kind: words
+  answers:
+    - { doc: spec/06-project-config.md, quote: "Writes over a socket are not the same decision as writes over a pipe" }
+    - { doc: guide/quickstart.md, quote: "Writes over a socket are not the same decision as writes over a pipe" }
+- question: Is traffic to the server encrypted?
+  kind: meaning
+  answers:
+    - { doc: spec/06-project-config.md, quote: "speaks cleartext" }
+    - { doc: guide/quickstart.md, quote: "it speaks cleartext" }
+- question: What is allowed_hosts for?
+  kind: words
+  answers:
+    - { doc: spec/06-project-config.md, quote: "allow-list behind DNS-rebinding protection" }
+- question: Does any of our text get sent to an outside company by default?
+  kind: meaning
+  answers:
+    - { doc: spec/06-project-config.md, quote: "no row's text leaves the machine" }
+    - { doc: roadmap/m10-semantic-search.md, quote: "No row's text leaves the machine unless a deployment says so" }
+- question: Why is there no dims key under mcp.embedding?
+  kind: words
+  answers:
+    - { doc: spec/06-project-config.md, quote: "is a chance to declare it *wrong*" }
+    - { doc: roadmap/m10-semantic-search.md, quote: "is a chance to declare it wrong" }
+- question: What does --remodel do when the model has not changed?
+  kind: words
+  answers:
+    - { doc: roadmap/m10-semantic-search.md, quote: "**permits** a re-embed and does not cause one" }
+- question: Why is there no specialised lookup structure to make similarity comparisons faster?
+  kind: meaning
+  answers:
+    - { doc: roadmap/m10-semantic-search.md, quote: "No vector index in v1, and the row counts are why" }
+- question: Can someone reconstruct the original sentence from the stored numbers?
+  kind: meaning
+  answers:
+    - { doc: roadmap/backlog.md, quote: "an embedding is a lossy but *partially invertible* copy" }
+- question: Why is an empty in list refused?
+  kind: words
+  answers:
+    - { doc: spec/07-compilation.md, quote: "An empty list has an honest answer" }
+    - { doc: status.md, quote: "is indistinguishable from a search that found nothing" }
+- question: What happens if I ask for more results per page than allowed?
+  kind: meaning
+  answers:
+    - { doc: spec/07-compilation.md, quote: "above the maximum is refused, not clamped" }
+- question: Is via existential or universal on a to-many link?
+  kind: words
+  answers:
+    - { doc: spec/07-compilation.md, quote: "when **at least one** object on the far end matches" }
+    - { doc: roadmap/m10-semantic-search.md, quote: "Existential always, and `{}` is an existence test" }
+- question: Why can an enum not be filtered with gt or lt?
+  kind: words
+  answers:
+    - { doc: spec/07-compilation.md, quote: "would answer with the engine's collation" }
+- question: Why does loom infer refuse CSV?
+  kind: words
+  answers:
+    - { doc: guide/drafting-a-spec.md, quote: "A CSV declares no types at all" }
+- question: Can the first version of a description be generated from data I already have?
+  kind: meaning
+  answers:
+    - { doc: guide/drafting-a-spec.md, quote: "prints a draft objectType" }
+- question: When is through required on a linkType?
+  kind: words
+  answers:
+    - { doc: spec/03-link-type.md, quote: "is **required iff** `cardinality == many_to_many`" }
+- question: What if I misspell a setting name in a definition file?
+  kind: meaning
+  answers:
+    - { doc: spec/00-conventions-and-types.md, quote: "a spec language that silently drops fields rots" }
+- question: Which JSON Schema does a decimal property compile to?
+  kind: words
+  answers:
+    - { doc: spec/00-conventions-and-types.md, quote: "requires `precision`, `scale`" }
+- question: Can a web page call the server straight from the visitor's browser?
+  kind: meaning
+  answers:
+    - { doc: guide/dashboard.md, quote: "no browser is a legitimate client of this endpoint" }
+- question: Does the demo screen have any special access that a bot would not have?
+  kind: meaning
+  answers:
+    - { doc: guide/dashboard.md, quote: "the dashboard has **no privileged access**" }
+- question: Why was a lock rejected for serializing tool calls?
+  kind: words
+  answers:
+    - { doc: roadmap/m04-mcp-write-surface.md, quote: "A lock was the obvious alternative and is worse" }
+- question: When is hasMore wrong?
+  kind: words
+  answers:
+    - { doc: roadmap/backlog.md, quote: "Guaranteed wrong whenever the admitted row count is a multiple of the page size" }
+- question: What did a truncated upload turn out to do to an existing table?
+  kind: meaning
+  answers:
+    - { doc: roadmap/m09-bulk-ingest.md, quote: "truncated upload and a deliberate empty batch are the same zero bytes" }
+    - { doc: spec/06-project-config.md, quote: "A truncated upload and a deliberate empty batch are the same zero bytes" }

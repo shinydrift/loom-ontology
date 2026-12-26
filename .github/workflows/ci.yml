@@ -23,7 +23,7 @@ jobs:
       - name: Install
         run: pip install -e ".[dev,iceberg,duckdb,mcp]"
       - name: Lint
-        run: ruff check src tests examples
+        run: ruff check src tests examples evals
       - name: Test
         run: pytest -q
       - name: Smoke-test the CLI
