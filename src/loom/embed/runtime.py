@@ -31,7 +31,7 @@ sidecar for a property `loom serve` will not rank.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -39,6 +39,7 @@ from typing import Any
 from ..action.result import APPLIED, CONFLICT, FAILED, PREVIEWED, REFUSED, Failure
 from ..catalog.base import CatalogError, ConcurrencyError, vector_writer_for
 from ..model import ObjectType, Ontology
+from .passages import PassageReconcile, passage_store, plan, stored_rows, write
 from .provider import EmbeddingError, EmbeddingProvider, provider_for
 from .store import VectorRow, VectorStore, embeddable, embedded_as_of, now, source_hash
 
@@ -151,10 +152,21 @@ class EmbedResult:
     failures: tuple[Failure, ...] = ()
     model: str = ""
     dims: int = 0
+    passages: tuple[PassageReconcile, ...] = ()
+    """One entry per type read in passages: a different table, and counted in passages."""
 
     @property
     def ok(self) -> bool:
         return self.status in (APPLIED, PREVIEWED)
+
+    @property
+    def changed(self) -> bool:
+        """Whether anything was written, or would be."""
+        return bool(
+            self.rows_embedded
+            or self.rows_pruned
+            or any(p.embedded or p.pruned for p in self.passages)
+        )
 
     @property
     def rows_embedded(self) -> int:
@@ -170,6 +182,7 @@ class EmbedResult:
             "model": self.model,
             "dims": self.dims,
             "types": [t.as_json() for t in self.types],
+            **({"passages": [p.as_json() for p in self.passages]} if self.passages else {}),
             "failures": [f.as_json() for f in self.failures],
         }
 
@@ -186,6 +199,17 @@ class EmbedRuntime:
     catalogs: Mapping[str, Any]
     provider: EmbeddingProvider
     targets: tuple[str, ...] = ()
+    passage_targets: tuple[str, ...] = ()
+    """The types declaring `passages:`. A type may be in both, and then has two sidecars."""
+
+    def snapshots(self, object_type: str | None = None) -> tuple[tuple[str, int | None], ...]:
+        """Which version each table this reads from is at. Unchanged means nothing fell behind."""
+        names = dict.fromkeys((*self._targets(object_type), *self._passage_targets(object_type)))
+        tables = {
+            (obj.backing_catalog, obj.backing_table)
+            for obj in (self.ontology.object_types[n] for n in names)
+        }
+        return tuple((f"{c}.{t}", self.catalogs[c].current_snapshot_id(t)) for c, t in sorted(tables))
 
     def reconcile(
         self, object_type: str | None = None, *, dry_run: bool = False, remodel: bool = False
@@ -201,12 +225,14 @@ class EmbedRuntime:
         compute — it would preview a different reconcile. One probe string is the smallest honest
         version of this command."""
         names = self._targets(object_type)
+        in_passages = self._passage_targets(object_type)
         try:
             model, dims = self.provider.model, self.provider.dims
         except EmbeddingError as e:
             return EmbedResult(status=FAILED, failures=(Failure(EMBED_FAILED, str(e)),))
 
         types: list[TypeReconcile] = []
+        passages: list[PassageReconcile] = []
 
         def done(status: str, failure: Failure | None = None) -> EmbedResult:
             return EmbedResult(
@@ -215,6 +241,7 @@ class EmbedRuntime:
                 failures=(failure,) if failure else (),
                 model=model,
                 dims=dims,
+                passages=tuple(passages),
             )
 
         try:
@@ -225,11 +252,17 @@ class EmbedRuntime:
             # sentence that is true.
             for name in names:
                 obj = self.ontology.object_types[name]
-                self._check_model(obj, self._store(obj).existing(), model, remodel)
+                self._check_model(obj, self._store(obj).existing().values(), model, remodel)
+            for name in in_passages:
+                obj = self.ontology.object_types[name]
+                self._check_model(obj, stored_rows(self._passage_store(obj)), model, remodel)
 
             for name in names:
                 obj = self.ontology.object_types[name]
                 self._one(obj, model, dims, types, dry_run=dry_run, remodel=remodel)
+            for name in in_passages:
+                obj = self.ontology.object_types[name]
+                self._one_in_passages(obj, model, dims, passages, dry_run=dry_run)
         except _Refused as r:
             return done(REFUSED, r.failure)
         except EmbeddingError as e:
@@ -250,13 +283,54 @@ class EmbedRuntime:
             raise EmbedError(
                 f"objectType '{object_type}' is not declared by this ontology (known: {known})"
             )
-        if object_type not in self.targets:
-            declared = ", ".join(self.targets) or "none"
+        if object_type not in (*self.targets, *self.passage_targets):
+            declared = ", ".join(dict.fromkeys((*self.targets, *self.passage_targets))) or "none"
             raise EmbedError(
-                f"objectType '{object_type}' declares no 'semantic:' property, so it has nothing to "
-                f"embed (types that do: {declared})"
+                f"objectType '{object_type}' declares no 'semantic:' property and no 'passages:' "
+                f"one, so it has nothing to embed (types that do: {declared})"
             )
-        return (object_type,)
+        return (object_type,) if object_type in self.targets else ()
+
+    def _passage_targets(self, object_type: str | None) -> tuple[str, ...]:
+        return tuple(n for n in self.passage_targets if object_type in (None, n))
+
+    def _one_in_passages(
+        self, obj: ObjectType, model: str, dims: int, passages: list[PassageReconcile], *, dry_run: bool
+    ) -> None:
+        """One type's passages. `_one` again, and every rule there holds here for the same reason:
+        what went away is pruned first, and what committed is reported even if the run then fails."""
+        prop = obj.passages_property
+        assert prop is not None  # `passage_targets` is built from the types that declare one
+        store = self._passage_store(obj)
+        texts, skipped = self._texts(obj, prop.column)
+        work = plan(texts, stored_rows(store), model, dims, prop.name)
+        embedded = pruned = 0
+        try:
+            if dry_run:
+                embedded, pruned = work.to_embed, work.to_prune
+                return
+            if work.gone:
+                store.prune(work.gone)
+                pruned = work.pruned_documents
+            if work.changed:
+                for added, removed in write(store, work, self.provider, prop.name):
+                    embedded += added
+                    pruned += removed
+        finally:
+            passages.append(
+                PassageReconcile(
+                    object_type=obj.api_name,
+                    table=store.table,
+                    embedded_as_of=work.embedded_as_of,
+                    documents_read=len(texts) + sum(skipped.values()),
+                    documents_without_text=skipped["without_text"],
+                    documents_unkeyed=skipped["unkeyed"],
+                    documents_ambiguous=skipped["ambiguous"],
+                    embedded=embedded,
+                    pruned=pruned,
+                    current=work.current,
+                )
+            )
 
     def _one(
         self,
@@ -322,7 +396,15 @@ class EmbedRuntime:
     def _current_text(
         self, obj: ObjectType, column: str, model: str, dims: int, property_name: str
     ) -> tuple[dict[Any, tuple[str, str]], dict[str, int]]:
-        """Every keyed, embeddable, unambiguous row of the object's table as `key -> (text, hash)`.
+        """`_texts`, with the hash each would be stored under."""
+        texts, skipped = self._texts(obj, column)
+        stripped = {key: text.strip() for key, text in texts.items()}
+        return {
+            key: (text, source_hash(text, model, dims, property_name)) for key, text in stripped.items()
+        }, skipped
+
+    def _texts(self, obj: ObjectType, column: str) -> tuple[dict[Any, str], dict[str, int]]:
+        """Every keyed, embeddable, unambiguous row of the object's table as `key -> text`, as stored.
 
         The whole table, without a limit and without a predicate, which is the one scan in Loom that
         is unbounded by design: *which rows need embedding* is a question about all of them, and a
@@ -347,7 +429,7 @@ class EmbedRuntime:
         key_column = obj.pk_property.column
         rows = catalog.scan(obj.backing_table, columns=(key_column, column)).to_pylist()
 
-        out: dict[Any, tuple[str, str]] = {}
+        out: dict[Any, str] = {}
         skipped = {"without_text": 0, "unkeyed": 0, "ambiguous": 0}
         seen: set[Any] = set()
         for row in rows:
@@ -362,15 +444,15 @@ class EmbedRuntime:
                 skipped["ambiguous"] += 1
                 continue
             seen.add(key)
-            text = embeddable(row.get(column))
-            if text is None:
+            text = row.get(column)
+            if embeddable(text) is None:
                 skipped["without_text"] += 1
                 continue
-            out[key] = (text, source_hash(text, model, dims, property_name))
+            out[key] = text
         return out, skipped
 
     def _check_model(
-        self, obj: ObjectType, stored: Mapping[Any, Mapping[str, Any]], model: str, remodel: bool
+        self, obj: ObjectType, stored: Collection[Mapping[str, Any]], model: str, remodel: bool
     ) -> None:
         """Refuse a silent re-embed of the whole warehouse, and name the flag that permits it.
 
@@ -389,7 +471,7 @@ class EmbedRuntime:
         others = sorted(
             {
                 str(r.get("model"))
-                for r in stored.values()
+                for r in stored
                 if r.get("model") not in (None, "", model)
             }
         )
@@ -471,6 +553,10 @@ class EmbedRuntime:
             writer=vector_writer_for(catalog),
         )
 
+    def _passage_store(self, obj: ObjectType) -> VectorStore:
+        catalog = self.catalogs[obj.backing_catalog]
+        return passage_store(obj, catalog, vector_writer_for(catalog))
+
 
 @dataclass
 class _Refused(Exception):
@@ -523,14 +609,18 @@ def build_embedder(ontology: Ontology, config, catalogs: Mapping[str, Any] | Non
         for name, obj in ontology.object_types.items()
         if obj.semantic_property is not None
     )
-    if not targets:
+    passage_targets = tuple(
+        name for name, obj in ontology.object_types.items() if obj.passages_property is not None
+    )
+    if not targets and not passage_targets:
         raise EmbedError(
-            "no objectType in this ontology declares a 'semantic:' property, so there is nothing to "
-            "embed"
+            "no objectType in this ontology declares a 'semantic:' or a 'passages:' property, so "
+            "there is nothing to embed"
         )
     return EmbedRuntime(
         ontology=ontology,
         catalogs=open_cats,
         provider=provider_for(config.mcp.embedding),
         targets=targets,
+        passage_targets=passage_targets,
     )

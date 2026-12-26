@@ -890,7 +890,7 @@ def test_embed_takes_a_path_and_a_type_and_nothing_that_describes_the_model():
     that could contradict the reviewed file would write vectors the served surface cannot rank —
     and silently, since the model is folded into every stored hash."""
     args = vars(_parsed(["embed", "ontology", "--type", "Customer"], "cmd_embed"))
-    assert set(args) - {"command", "func"} == {"object_type", "path", "dry_run", "remodel", "yes"}
+    assert set(args) - {"command", "func"} == {"object_type", "path", "dry_run", "remodel", "yes", "watch"}
     for forbidden in ("provider", "model", "dims", "batch_size", "table"):
         assert forbidden not in args
 

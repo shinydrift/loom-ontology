@@ -309,7 +309,7 @@ def build_tools(
         if matcher is not None and obj.api_name in matcher.stores:
             tools.append(_match_tool(resolver, obj, matcher, program))
         if obj.passages is not None:
-            tools.append(_search_passages_tool(resolver, obj, program))
+            tools.append(_search_passages_tool(resolver, obj, program, matcher))
             tools.append(_list_passages_tool(resolver, obj, program))
     if resolver.ontology.link_types:
         tools.append(_traverse_tool(resolver, program))
@@ -693,7 +693,10 @@ def _passage_limit_schema(what: str) -> dict:
 
 
 def _search_passages_tool(
-    resolver: Resolver, obj: ObjectType, program: PolicyProgram | None = None
+    resolver: Resolver,
+    obj: ObjectType,
+    program: PolicyProgram | None = None,
+    matcher: Matcher | None = None,
 ) -> ToolSpec:
     """Where in this type's documents the answer is.
 
@@ -724,11 +727,12 @@ def _search_passages_tool(
             args[TEXT_ARG],
             args.get("filter") or {},
             limit=args.get("limit"),
+            matcher=matcher,
         )
         return {
             "objectType": obj.api_name,
             "property": result.property,
-            "searchedBy": ["words"],
+            "searchedBy": list(result.searched_by),
             "count": len(result.hits),
             "masked": list(masked),
             "passages": [
