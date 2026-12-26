@@ -44,6 +44,30 @@ $ loom query Policy --key leave-de --passages --offset 3 --limit 3     # what su
 Text written in Markdown works best: a passage starts at each heading, and the headings above it are
 searched and shown with it. Plain text is cut between paragraphs.
 
-Search is by word. It finds a document that uses the words asked for, in any case, and does not know
-that `holiday` and `leave` mean the same. A search reads all the text that `--filter` leaves, so a
-filter is also what makes a large collection quick. [§7.3](../spec/07-compilation.md) has the details.
+## Finding what is worded differently
+
+Out of the box the search is by word. It finds a document that uses the words asked for, in any case,
+and does not know that `holiday` and `leave` mean the same. Name an embedding model in `loom.yaml` and
+it looks for both:
+
+```yaml
+mcp:
+  embedding: { provider: local, model: BAAI/bge-small-en-v1.5 }
+```
+
+```
+$ loom embed --yes                 # once, to read what is there
+$ loom embed --yes --watch 60      # and then left running, to keep up with edits
+```
+
+`provider: local` runs on this machine, and nothing leaves it. Every result page says how it was
+made: `"searchedBy": ["words", "meaning"]`, or `["words"]` where nothing has been embedded yet.
+
+Only the passages that changed are embedded again, so a small edit to a long page costs one passage.
+Until that has happened the edited passage is still found by its words. `--watch` prints a line when
+it did something, tries again after a failure, and stops if `loom.yaml` names a different model than
+the stored vectors came from: that means embedding everything again, so run `loom embed --remodel`
+once yourself.
+
+A search reads all the text that `--filter` leaves, so a filter is also what makes a large collection
+quick. [§7.3](../spec/07-compilation.md) has the details.

@@ -140,6 +140,7 @@ Each of those sentences was a decision with an argument behind it, and the argum
 | Semantic search — the vectors | ✅ `loom embed`, a sidecar per type in `_loom_meta` |
 | Semantic search — a tool that ranks | ✅ `match_<object>(text, filter, via, page)`, brute force, filtered first |
 | Whole documents — search and read by passage | ✅ `passages:`, `search_<object>_passages`, `list_<object>_passages`, BM25 over the current text |
+| Whole documents — search by meaning too | ✅ one vector per passage, merged with the words; `loom embed --watch` keeps up |
 | Semantic search — ranking across a link (`via`) | ✅ `via: {placedBy: {tier: gold}}` — existential, semi-joined, governed both ends |
 | Drafting a spec from a file | ✅ `loom infer` — parquet, writes nothing, does not validate |
 | Ordered loads | ✅ `sequences:` + `loom sequence` — stops at the first refusal, `_loom_meta.sequences` |

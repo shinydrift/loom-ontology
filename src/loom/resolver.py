@@ -39,6 +39,7 @@ from typing import Any
 
 from .auth import Principal
 from .catalog.base import VECTOR_KEY_COLUMN, vector_table
+from .embed.passages import passage_vector_table
 from .embed.store import (
     DIMS_COLUMN,
     EMBEDDED_AT_COLUMN,
@@ -61,6 +62,7 @@ from .query.ir import (
     Comparison,
     Eq,
     GetByKey,
+    In,
     LinkFilter,
     Match,
     Project,
@@ -508,6 +510,61 @@ class Resolver:
             holding=tuple(rows[0][name] for name in holding_as),
         )
 
+    def rank_by_meaning(
+        self,
+        object_type: str,
+        vector: Sequence[float],
+        model: str,
+        filters: Mapping[str, Any] | None = None,
+        limit: int = DEFAULT_PAGE_SIZE,
+    ) -> tuple[tuple[Any, str], ...]:
+        """The passages whose stored vectors are nearest to `vector`, best first, each as its
+        document's key and the `source_hash` of its text.
+
+        Not the text itself: the sidecar holds none, and the document may have changed since. The
+        caller finds the passage with that hash in the document as it is now, or drops the result.
+
+        `match`'s plan over the other sidecar, so the filters and the policies narrow it first."""
+        obj, prop = self.passages_of(object_type)
+        key = next(c for c in self._projection(obj, _TARGET) if c.output == obj.primary_key)
+        taken = {key.output}
+        score_as = _unique(_SCORE_OUTPUT, taken)
+        hash_as = _unique(_HASH_OUTPUT, taken | {score_as})
+        rows = self._run(
+            Project(
+                source=Match(
+                    table=self._table(obj, _TARGET),
+                    vectors=self._vectors(obj, model, prop, passage_vector_table(obj.api_name)),
+                    key_column=obj.pk_property.column,
+                    query=tuple(float(x) for x in vector),
+                    score_as=score_as,
+                    filters=self._filters(obj, filters or {}),
+                    order_by=(obj.pk_property.column,),
+                    limit=self._page_size(limit),
+                ),
+                columns=(key, Column(alias=_VECTORS, column=HASH_COLUMN, output=hash_as)),
+            )
+        )
+        return tuple((row[key.output], str(row[hash_as])) for row in rows)
+
+    def texts_of(self, object_type: str, keys: Sequence[Any]) -> tuple[dict, ...]:
+        """These documents as `rank_by_words` returns them: key, title if shown, and whole text."""
+        obj, prop = self.passages_of(object_type)
+        if not keys:
+            return ()
+        wanted = {obj.primary_key, obj.title, prop.name}
+        rows = self._run(
+            Project(
+                source=Search(
+                    table=self._table(obj, _TARGET),
+                    filters=(In(_TARGET, obj.pk_property.column, tuple(keys)),),
+                    order_by=(obj.pk_property.column,),
+                ),
+                columns=tuple(c for c in self._projection(obj, _TARGET) if c.output in wanted),
+            )
+        )
+        return tuple({**row, prop.name: row[prop.name] or ""} for row in rows)
+
     # ---- model lookups ---------------------------------------------------------
 
     def passages_of(self, object_type: str) -> tuple[ObjectType, Property]:
@@ -591,7 +648,9 @@ class Resolver:
             predicate=None if expr is None else lower(expr, obj, alias),
         )
 
-    def _vectors(self, obj: ObjectType, model: str, prop: Property) -> VectorRef:
+    def _vectors(
+        self, obj: ObjectType, model: str, prop: Property, table: str | None = None
+    ) -> VectorRef:
         """An object type as its sidecar — `_table`'s sibling, and beside it for that reason.
 
         The one place a type becomes a table is the one place it becomes a *sidecar*, so the name
@@ -600,10 +659,14 @@ class Resolver:
         object type and a ranked read is governed on the end that does.
 
         In the object's own catalog, which is `EmbedRuntime._store`'s choice seen from the read
-        side: a vector is derived from the rows of one table and is written beside them."""
+        side: a vector is derived from the rows of one table and is written beside them.
+
+        `table` is for the type's other sidecar, the one that holds its passages."""
         return VectorRef(
             table=TableRef(
-                catalog=obj.backing_catalog, table=vector_table(obj.api_name), alias=_VECTORS
+                catalog=obj.backing_catalog,
+                table=table or vector_table(obj.api_name),
+                alias=_VECTORS,
             ),
             key_column=VECTOR_KEY_COLUMN,
             vector_column=VECTOR_COLUMN,

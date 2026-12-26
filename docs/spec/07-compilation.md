@@ -325,13 +325,32 @@ Both return 10 passages unless asked, and 50 at most.
 **A passage is a slice of the text, never a copy that is stored.** It holds up to 1,200 characters.
 A text is cut at Markdown headings first, then between paragraphs, sentences and words. Cutting is a
 pure function of the text, so joining a document's passages gives the document back, and an edited
-document has new passages the next time it is read. There is nothing to build or refresh.
+document has new passages the next time it is read.
 
-**Search ranks by the words, with BM25.** A word counts for more the fewer documents hold it. The
+**Search always ranks by the words, with BM25.** A word counts for more the fewer documents hold it. The
 engine ranks whole documents first, title included, and the passages of the best 50 are then ranked
 by the same formula together with the headings above them. Case is ignored. There is no stemming, so
 `export` does not find `exports`, and a language written without spaces cannot be searched by word.
-`searchedBy` says which ways of searching produced the page.
+Nothing has to be built first, and an edit is found at once.
+
+**It ranks by meaning as well, once the passages have been embedded.** That takes an
+`mcp.embedding` (§6) and a run of `loom embed`, which keeps one vector per passage in
+`_loom_meta.vectors__<Type>__passages`. The question is embedded with the same model and compared
+with every vector a `filter` leaves. The two orders are then merged by reciprocal rank fusion: each
+gives a passage `1 / (60 + its place)`, for its first 100 places, and the sums decide. No score of
+one kind is ever compared with a score of the other.
+
+**`searchedBy` says which ways of searching produced the page**: `["words", "meaning"]`, or
+`["words"]` where no model is configured, nothing has been embedded yet, or the model could not be
+reached. The last of those is also logged, because words alone still answer and an operator should
+know that they did.
+
+**A vector never stands for text that is gone.** The sidecar holds no text and no positions, only the
+hash of what each vector was made from. A search cuts the document as it is now and uses the vectors
+whose hashes match, so an edited passage is found by its words alone until the next `loom embed`,
+and the rest of its document is not affected. Embedding again costs only the passages that changed.
+`loom embed --watch 60` does it every 60 seconds, and calls no model while nothing changes. A
+`deleteObject` action removes the vectors in the same run, before the row.
 
 **Governance is what it is for every read.** A `rows:` predicate and the `filter` apply before
 anything is ranked *or counted*, so a withheld document cannot be noticed by its effect on another's
@@ -340,4 +359,6 @@ tools exist to return its text. A masked title is neither shown nor searched.
 
 **The cost is reading the text.** Every search counts words in all the text a `filter` leaves. On a
 4-core machine that is about 2 seconds for 8,000 documents of 12,000 characters, and memory holds the
-same text while it runs. A `filter` is what makes it cheaper.
+same text while it runs. A `filter` is what makes it cheaper. Ranking by meaning reads every
+passage's vector too: 83,000 of 384 numbers added about 0.3 seconds and 130 MB, besides the time the
+model takes to embed the question.

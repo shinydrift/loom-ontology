@@ -334,7 +334,7 @@ def cmd_query(args) -> int:
             # reintroduce the collision `Resolver.match` exists to keep impossible.
             rows = [{"score": m.score, "object": m.object} for m in ranked.matches]
         elif args.passages is not None:
-            rows = _cli_passages(resolver, args, filters)
+            rows = _cli_passages(ontology, config, open_cats, resolver, args, filters)
         elif args.key and args.link:
             rows = resolver.traverse(
                 args.object_type, args.key, args.link, limit=args.limit, offset=args.offset
@@ -465,8 +465,9 @@ def _zulu(when: datetime) -> str:
     return f"{when.astimezone(UTC):%Y-%m-%d %H:%M}Z"
 
 
-def _cli_passages(resolver, args, filters) -> list[dict]:
+def _cli_passages(ontology, config, catalogs, resolver, args, filters) -> list[dict]:
     """The rows of the two passage tools: what each prints per passage, without the envelope."""
+    from .embed.match import bind_matching
     from .passages import read_passages, search_passages
 
     if args.key:
@@ -477,7 +478,14 @@ def _cli_passages(resolver, args, filters) -> list[dict]:
             {"position": p.position, "heading": p.heading or None, "text": p.text}
             for p in (document.passages if document else ())
         ]
-    found = search_passages(resolver, args.object_type, args.passages, filters, limit=args.limit)
+    found = search_passages(
+        resolver,
+        args.object_type,
+        args.passages,
+        filters,
+        limit=args.limit,
+        matcher=bind_matching(ontology, config, catalogs),
+    )
     return [
         {
             "key": h.key,
@@ -1001,6 +1009,19 @@ def cmd_embed(args) -> int:
     `--dry-run` previews. Every real reconcile previews first, for `cmd_run`'s reason: what the
     prompt shows should be what is about to happen rather than a second guess at it. The preview
     calls the model exactly once, to ask how wide it is — see `EmbedRuntime.reconcile`."""
+    if args.watch is not None:
+        # Before the project is loaded, because these are about the command line alone.
+        if args.dry_run or args.remodel:
+            print(
+                "error: --watch cannot be combined with --dry-run or --remodel — run `loom embed "
+                "--remodel` once by hand, then watch",
+                file=sys.stderr,
+            )
+            return 1
+        if not args.yes and not sys.stdin.isatty():
+            print("error: --watch writes without asking each time, so it needs --yes here", file=sys.stderr)
+            return 1
+
     diag = Diagnostics()
     try:
         ontology, config = _load_project(args.path, diag)
@@ -1016,6 +1037,8 @@ def cmd_embed(args) -> int:
 
     try:
         runtime = build_embedder(ontology, config, open_catalogs(config))
+        if args.watch is not None and args.yes:
+            return _watch_embed(runtime, args)
         preview = runtime.reconcile(args.object_type, dry_run=True, remodel=args.remodel)
     except (EmbedError, CapabilityError, PolicyError, CatalogError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -1024,7 +1047,7 @@ def cmd_embed(args) -> int:
     # Not printed when the run never got as far as reading a type, which is what an unreachable
     # model looks like. A header over an empty list, above the error that explains it, is one more
     # line between an operator and the sentence they need.
-    if preview.types:
+    if preview.types or preview.passages:
         print(_render_embed(preview, str(args.path)), file=sys.stderr)
     if args.dry_run or not preview.ok:
         print(json.dumps(json_safe(preview.as_json()), indent=2, default=str))
@@ -1034,10 +1057,11 @@ def cmd_embed(args) -> int:
 
     # Nothing to do is not a question worth asking about. A reconcile with no pending rows and no
     # orphans writes nothing, and prompting for it would train an operator to confirm without reading.
-    changing = preview.rows_embedded or preview.rows_pruned
-    if changing and not _confirmed(args.yes, "embed"):
+    if preview.changed and not _confirmed(args.yes, "embed"):
         print("aborted — nothing was written", file=sys.stderr)
         return 1
+    if args.watch is not None:
+        return _watch_embed(runtime, args)
 
     try:
         result = runtime.reconcile(args.object_type, remodel=args.remodel)
@@ -1048,19 +1072,49 @@ def cmd_embed(args) -> int:
     print(json.dumps(json_safe(result.as_json()), indent=2, default=str))
     for failure in result.failures:
         print(f"error: {failure.code}: {failure.message}", file=sys.stderr)
-    if result.rows_pruned:
+    pruned = result.rows_pruned + sum(p.pruned for p in result.passages)
+    if pruned:
         print(
-            f"note: {result.rows_pruned} vector(s) were pruned — that is the only path by which "
+            f"note: {pruned} vector(s) were pruned — that is the only path by which "
             f"text Loom derived from a deleted row stops being recoverable, and its lag is the "
             f"interval between runs of this command.",
             file=sys.stderr,
         )
-    print(
-        f"{result.status} · {result.rows_embedded} embedded, {result.rows_pruned} pruned "
-        f"via {result.model}/{result.dims}d",
-        file=sys.stderr,
-    )
+    print(_embed_summary(result), file=sys.stderr)
     return 0 if result.ok else 1
+
+
+def _embed_summary(result) -> str:
+    embedded = result.rows_embedded + sum(p.embedded for p in result.passages)
+    pruned = result.rows_pruned + sum(p.pruned for p in result.passages)
+    return f"{result.status} · {embedded} embedded, {pruned} pruned via {result.model}/{result.dims}d"
+
+
+def _watch_embed(runtime, args) -> int:
+    """`loom embed --watch`: one line per pass that did something, until it is stopped."""
+    from datetime import UTC, datetime
+
+    from .embed.watch import watch
+
+    print(f"watching · looking for changed text every {args.watch:g}s (Ctrl-C to stop)", file=sys.stderr)
+    try:
+        for result in watch(runtime, args.object_type, args.watch):
+            print(f"{_zulu(datetime.now(UTC))} {_embed_summary(result)}", file=sys.stderr, flush=True)
+            for failure in result.failures:
+                print(f"error: {failure.code}: {failure.message}", file=sys.stderr, flush=True)
+    except KeyboardInterrupt:
+        return 0
+    return 1  # it only ends by itself when a person has something to decide
+
+
+def _watch_seconds(text: str) -> float:
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = 0.0
+    if not 1 <= seconds < float("inf"):
+        raise argparse.ArgumentTypeError(f"takes a number of seconds, 1 or more, got '{text}'")
+    return seconds
 
 
 def _render_embed(result, title: str) -> str:
@@ -1090,6 +1144,20 @@ def _render_embed(result, title: str) -> str:
         # here is at least this current. Absent for a sidecar that has never held a row.
         if t.embedded_as_of:
             detail += f" · embedded as of {_zulu(t.embedded_as_of)}"
+        lines.append(detail)
+    for p in result.passages:
+        marks = []
+        if p.embedded:
+            marks.append(f"~ {p.embedded} to embed")
+        if p.pruned:
+            marks.append(f"- {p.pruned} to prune")
+        detail = f"    {p.object_type} passages · {', '.join(marks) or 'current'} · {p.current} current"
+        if p.documents_without_text:
+            detail += f", {p.documents_without_text} document(s) with no text"
+        if p.documents_unkeyed:
+            detail += f", {p.documents_unkeyed} with no key"
+        if p.embedded_as_of:
+            detail += f" · embedded as of {_zulu(p.embedded_as_of)}"
         lines.append(detail)
     return "\n".join(lines)
 
@@ -1138,7 +1206,7 @@ def cmd_serve(args) -> int:
     for line in (
         _write_mode(config, ontology)
         + _semantic_mode(config, ontology)
-        + _passage_mode(ontology)
+        + _passage_mode(config, ontology)
         + _governance_mode(resolver)
         + _transport_mode(config)
     ):
@@ -1240,7 +1308,7 @@ def _semantic_mode(config, ontology) -> list[str]:
     ]
 
 
-def _passage_mode(ontology) -> list[str]:
+def _passage_mode(config, ontology) -> list[str]:
     """Which types are read in passages, and what a search of them costs. Silent when none is."""
     declared = sorted(
         f"{obj.api_name}.{obj.passages}"
@@ -1249,9 +1317,17 @@ def _passage_mode(ontology) -> list[str]:
     )
     if not declared:
         return []
+    if config.mcp.embedding is None:
+        return [
+            f"passage search · {', '.join(declared)} by the words in it",
+            "  (no index, so nothing to refresh · every search reads all the text a filter leaves)",
+        ]
     return [
-        f"passage search · {', '.join(declared)} by the words in it",
-        "  (no index, so nothing to refresh · every search reads all the text a filter leaves)",
+        f"passage search · {', '.join(declared)} by words, and by meaning via "
+        f"{config.mcp.embedding.describe()}",
+        "  (no index · every search reads all the text a filter leaves, and every passage's vector)",
+        "  (a passage written since the last `loom embed` is found by its words alone · "
+        "`loom embed --watch` keeps up)",
     ]
 
 
@@ -1735,7 +1811,7 @@ def main(argv: list[str] | None = None) -> int:
         dest="object_type",
         default=None,
         metavar="NAME",
-        help="reconcile one objectType declaring 'semantic:' (default: every one that does)",
+        help="reconcile one objectType declaring 'semantic:' or 'passages:' (default: every one)",
     )
     e.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
     e.add_argument(
@@ -1745,6 +1821,13 @@ def main(argv: list[str] | None = None) -> int:
         "changed, do it anyway'",
     )
     e.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
+    e.add_argument(
+        "--watch",
+        type=_watch_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="keep running, and embed what changed every SECONDS seconds",
+    )
     e.set_defaults(func=cmd_embed)
 
     s = sub.add_parser("serve", help="serve the ontology as MCP tools over stdio")

@@ -25,6 +25,12 @@ Consciously deferred in v0; each is a self-contained follow-up:
       propagation is settled already, so the null question does not reopen — but `not` does reopen
       the one thing M7 leaned on, that this grammar has no negation, and would have to answer it the
       way `predicate.py` does.
+- [x] **A reranker over the passages a search finds** — measured, and not built. Two small local
+      cross-encoders (`ms-marco-MiniLM-L-6-v2` and `-L-12-v2`) reordered the merged list on the 60
+      questions in `evals/search`. The answer was in the first five results for 68% of them rather
+      than 65%, in the first ten for 78% rather than 82%, and the right document came first for 40%
+      rather than 58%, for about a second more per search. A model that does better can be tried
+      against the same questions.
 - [ ] **Range pushdown** — `ScanRequest.predicates` is a `(column, value)` pair by shape, so M7's
       ranges reach the `WHERE` clause and never the scan. An Iceberg-native adapter could prune on
       them; the channel would have to carry an operator, and it stays a *hint* either way.

@@ -34,20 +34,34 @@ are where an operator is told.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..catalog.base import vector_table
 from ..model import Ontology
 from ..resolver import MatchResult, ResolverError
-from .provider import EmbeddingProvider, provider_for
+from .passages import passage_store
+from .provider import EmbeddingError, EmbeddingProvider, provider_for
 from .store import VectorStore, embeddable
 
 if TYPE_CHECKING:
     from ..resolver import Resolver
 
 __all__ = ["Matcher", "bind_matching"]
+
+
+_log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class NearestPassages:
+    """What a sidecar can say about a passage: its document's key, and the hash of its text."""
+
+    model: str
+    dims: int
+    ranked: tuple[tuple[Any, str], ...]
 
 
 @dataclass(frozen=True)
@@ -62,6 +76,9 @@ class Matcher:
     stores: Mapping[str, VectorStore]
     """Keyed by object type — exactly the types that declare `semantic:`. A type absent from here has
     no `match_` tool, which is why the tool set can be built from `targets()` without a lake."""
+    passages: Mapping[str, VectorStore] = field(default_factory=dict)
+    """The other sidecar, for the types that declare `passages:`. These add no tool: they are what
+    lets the passage search that every such type already has look for meaning as well as words."""
 
     @property
     def model(self) -> str:
@@ -69,6 +86,31 @@ class Matcher:
 
     def targets(self) -> tuple[str, ...]:
         return tuple(self.stores)
+
+    def nearest_passages(
+        self,
+        resolver: Resolver,
+        object_type: str,
+        text: str,
+        filters: Mapping[str, Any] | None = None,
+        limit: int = 100,
+    ) -> NearestPassages | None:
+        """The stored passages closest in meaning to `text`, or None if this cannot be answered now.
+
+        None rather than `match`'s refusals, because a passage search has the words to go on: it
+        answers from those, and says that it did. A model that cannot be reached is the one case
+        worth an operator's attention, so it is logged."""
+        store = self.passages.get(object_type)
+        if store is None or not resolver.engine.capabilities().vector_search or not store.exists():
+            return None
+        try:
+            vector = self.provider.embed([text.strip()])[0]
+        except EmbeddingError as e:
+            _log.warning("searched the passages of %s by words alone: %s", object_type, e)
+            return None
+        model = self.provider.model
+        ranked = resolver.rank_by_meaning(object_type, vector, model, filters, limit=limit)
+        return NearestPassages(model, len(vector), ranked)
 
     def match(
         self,
@@ -123,7 +165,7 @@ def bind_matching(ontology: Ontology, config, catalogs: Mapping[str, Any]) -> Ma
     without embedding — `mcp.writes: false`'s posture exactly, and the distinction `EmbeddingConfig`
     draws: negotiation asks *could this engine ever serve what this spec describes* and refuses a
     contradiction, while this asks *does this deployment switch it on*. **No type declaring
-    `semantic:`** is a spec with nothing to rank, which is every spec written before this milestone.
+    `semantic:` or `passages:`** is a spec with nothing to rank, which is every spec written before this milestone.
 
     Nothing here opens a model or reads a table. `provider_for` stays offline by construction, so a
     server whose embedding model is a 150MB download still starts in the time it always did and pays
@@ -144,6 +186,11 @@ def bind_matching(ontology: Ontology, config, catalogs: Mapping[str, Any]) -> Ma
         for name, obj in ontology.object_types.items()
         if obj.semantic_property is not None
     }
-    if not stores:
+    passages = {
+        name: passage_store(obj, catalogs[obj.backing_catalog])
+        for name, obj in ontology.object_types.items()
+        if obj.passages_property is not None
+    }
+    if not stores and not passages:
         return None
-    return Matcher(provider=provider_for(config.mcp.embedding), stores=stores)
+    return Matcher(provider=provider_for(config.mcp.embedding), stores=stores, passages=passages)

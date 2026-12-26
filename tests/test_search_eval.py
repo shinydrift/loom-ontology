@@ -8,6 +8,7 @@ offline and the same every time."""
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
 import zlib
@@ -63,9 +64,11 @@ def test_the_questions_are_distinct_and_of_both_kinds(run):
 
 
 def test_the_runner_scores_the_served_tools(run, tmp_path):
-    server = run.warehouse(tmp_path, "hashed-words", provider=HashedWords())
+    served = run.warehouse(tmp_path, "hashed-words", provider=HashedWords())
+    page = json.loads(served.embedded.call("search_document_passages", {"text": "policy"})[0])
+    assert page["searchedBy"] == ["words", "meaning"]
     asked = run.questions()
-    for search in run.methods(server).values():
+    for search in run.methods(served).values():
         numbers = run.score(search, asked)
         assert all(0 <= v <= 1 for k, v in numbers.items() if not k.startswith("chars"))
         # Far from a claim about quality: even a bag of words beats finding nothing.

@@ -788,9 +788,9 @@ class _Run:
         )
 
     def _prune_vector(self, catalog: Catalog, key: Any) -> None:
-        """Remove this key's row from the type's vector sidecar, or raise.
+        """Remove this key's rows from the type's vector sidecars, or raise.
 
-        Silent for a type that declares no `semantic:` — there is no sidecar and nothing to reach for
+        Silent for a type that declares neither `semantic:` nor `passages:` — there is no sidecar and nothing to reach for
         — and silent for a sidecar that was never created, which `delete_vectors` decides for itself
         rather than being asked here. Both of those are the ordinary state of most deployments, and
         neither is a permission this action needs.
@@ -805,14 +805,19 @@ class _Run:
         action rather than being swallowed. It is the honest answer: a deployment declaring a delete
         action against a semantic type on a backend with no vector port cannot promise an erasure,
         and reporting `applied` would be the claim this whole path exists to avoid making."""
-        if self.target.semantic is None:
+        if self.target.semantic is None and self.target.passages is None:
             return
         from ..catalog.base import vector_writer_for
+        from ..embed.passages import passage_sidecar
 
         # Unconditional, and the one write this runtime makes that asserts no snapshot. The port
         # has no parameter for one: the sidecar was never read, and a check here would let a
         # concurrent `loom embed` refuse an erasure, which is precisely backwards.
-        vector_writer_for(catalog).delete_vectors(self.target.api_name, [key])
+        writer = vector_writer_for(catalog)
+        if self.target.semantic is not None:
+            writer.delete_vectors(self.target.api_name, [key])
+        if self.target.passages is not None:
+            writer.delete_vectors(passage_sidecar(self.target.api_name), [key])
 
     def _columns(self, row: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
         """Property-named values back onto physical columns, over the row that was read.

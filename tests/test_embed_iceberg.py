@@ -31,6 +31,7 @@ from loom import build
 from loom.catalog import open_catalogs
 from loom.catalog.base import bulk_writer_for, vector_table, vector_writer_for
 from loom.embed import APPLIED, EmbedRuntime, source_hash
+from loom.embed.passages import passage_vector_table
 from loom.embed.store import VectorStore
 
 pytest.importorskip("pyiceberg", reason="needs the [iceberg] extra")
@@ -322,3 +323,42 @@ def test_an_unreachable_catalog_makes_a_prune_fail_rather_than_quietly_succeed(s
     monkeypatch.setattr(catalog._impl, "table_exists", unreachable)
     with pytest.raises(CatalogError, match="cannot be shown to be gone"):
         vector_writer_for(catalog).delete_vectors("Customer", ["c1"])
+
+
+def test_an_edited_document_replaces_its_passages_and_keeps_the_vectors_it_can(seeded):
+    """A document has several rows under one key, which the merge has to replace as a set."""
+    _, ontology, config = seeded
+    customer = replace(ontology.object_types["Customer"], semantic=None, passages="name")
+    ontology = replace(ontology, object_types={**ontology.object_types, "Customer": customer})
+    catalog = open_catalogs(config)["local"]
+    stub = StubProvider()
+    embedder = EmbedRuntime(ontology, open_catalogs(config), stub, passage_targets=("Customer",))
+
+    def write(text):
+        rows = catalog.scan(customer.backing_table).to_pylist()
+        rows[0]["full_name"] = text
+        bulk_writer_for(catalog).replace_table(
+            customer.backing_table,
+            rows,
+            expect_snapshot_id=catalog.current_snapshot_id(customer.backing_table),
+            commit_properties={},
+        )
+        return rows[0]["id"], len(rows)
+
+    def held(key):
+        return {r["source_hash"]: r for r in catalog.scan(passage_vector_table("Customer")).to_pylist() if r["key"] == key}
+
+    key, customers = write("# One\n\nFirst.\n\n# Two\n\nSecond.\n\n# Three\n\nThird.")
+    assert embedder.reconcile().passages[0].embedded == customers + 2
+    before = held(key)
+    stub.calls.clear()
+    write("# One\n\nFirst.\n\n# Two\n\nChanged.")
+    did = embedder.reconcile().passages[0]
+
+    assert stub.calls == [["# Two\n\nChanged."]]
+    assert (did.embedded, did.pruned) == (1, 2)
+    after = held(key)
+    assert (len(before), len(after)) == (3, 2)
+    (kept,) = before.keys() & after.keys()
+    assert after[kept] == before[kept]
+    assert not embedder.reconcile().changed

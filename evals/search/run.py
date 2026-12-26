@@ -27,7 +27,7 @@ import textwrap
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 
@@ -81,6 +81,14 @@ class Found:
 
 
 Search = Callable[[str], Sequence[Found]]
+
+
+class Served(NamedTuple):
+    """The documentation, served twice over one warehouse."""
+
+    embedded: Any
+    words_only: Any
+    """As a deployment with no embedding model serves it."""
 
 
 def squash(text: str) -> str:
@@ -144,27 +152,37 @@ def warehouse(root: Path, model: str, provider: Any = None):
 
     # The same provider object, so the model is loaded once.
     matcher = replace(bind_matching(ontology, config, catalogs), provider=embedder.provider)
-    return LoomMCPServer.from_resolver(build_resolver(ontology, config, catalogs), matcher=matcher)
+    resolver = build_resolver(ontology, config, catalogs)
+    return Served(
+        LoomMCPServer.from_resolver(resolver, matcher=matcher), LoomMCPServer.from_resolver(resolver)
+    )
 
 
-def methods(server) -> dict[str, Search]:
+def methods(served: Served) -> dict[str, Search]:
     """Every way of searching to compare. A new one is a new entry here."""
 
-    def call(tool: str, arguments: dict) -> dict:
+    def call(server, tool: str, arguments: dict) -> dict:
         text, is_error = server.call(tool, arguments)
         if is_error:
             raise SystemExit(f"{tool}: {text}")
         return json.loads(text)
 
     def match(question: str) -> list[Found]:
-        page = call("match_document", {"text": question, "limit": RESULTS})
+        page = call(served.embedded, "match_document", {"text": question, "limit": RESULTS})
         return [Found(m["object"]["path"], m["object"]["body"]) for m in page["matches"]]
 
-    def passages(question: str) -> list[Found]:
-        page = call("search_document_passages", {"text": question, "limit": RESULTS})
-        return [Found(p["key"], p["text"]) for p in page["passages"]]
+    def passages(server) -> Search:
+        def search(question: str) -> list[Found]:
+            page = call(server, "search_document_passages", {"text": question, "limit": RESULTS})
+            return [Found(p["key"], p["text"]) for p in page["passages"]]
 
-    return {"match_ (one vector per document)": match, "search_ passages (words)": passages}
+        return search
+
+    return {
+        "match_ (one vector per document)": match,
+        "search_ passages (words)": passages(served.words_only),
+        "search_ passages (words, meaning)": passages(served.embedded),
+    }
 
 
 def score(search: Search, asked: Sequence[Question]) -> dict[str, float]:
@@ -190,13 +208,13 @@ def score(search: Search, asked: Sequence[Question]) -> dict[str, float]:
     return {name: total / len(asked) for name, total in totals.items()}
 
 
-def report(server) -> str:
+def report(served: Served) -> str:
     asked = questions()
     lines = []
     for kind in ("all", "words", "meaning"):
         chosen = [q for q in asked if kind in ("all", q.kind)]
         lines.append(f"\n{kind} ({len(chosen)} questions)")
-        for name, search in methods(server).items():
+        for name, search in methods(served).items():
             numbers = score(search, chosen)
             lines.append(
                 f"  {name:<36}"

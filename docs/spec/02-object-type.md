@@ -87,8 +87,8 @@ objectType:
     Silence is **no opinion**, not "there was no rename", so only one of them has to say it.
 13. `passages` (if set) names an existing property of type **`string`**, one and not a list: the one
     that holds a whole document. It generates `search_<type>_passages` and `list_<type>_passages`
-    (§7.3) and demands `word_ranking` of the engine. It needs no model and no deployment setting,
-    and it is independent of `searchable` and `semantic`. An object type may not be named what
+    (§7.3) and demands `word_ranking` of the engine. It needs no model and no deployment setting:
+    with an `mcp.embedding` the passages can be searched by meaning too. It is independent of `searchable` and `semantic`. An object type may not be named what
     these tools would be, so `Policy` with `passages:` cannot stand beside a type called
     `PolicyPassages`.
 
