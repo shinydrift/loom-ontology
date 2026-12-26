@@ -801,7 +801,9 @@ class ReadBinding:
     def for_(self, principal: Principal | None) -> Resolver:
         """A resolver reading as this caller, or the refusal for a surface that has none."""
         return Resolver(
-            ontology=self.ontology, engine=self.engine, policies=self.program.select(principal)
+            ontology=self.ontology,
+            engine=self.engine,
+            policies=self.program.for_reading().select(principal),
         )
 
     def announcing(self) -> Resolver:

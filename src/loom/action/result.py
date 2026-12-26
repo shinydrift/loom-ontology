@@ -69,6 +69,11 @@ VALIDATION_FAILED = "validation_failed"
 EXPRESSION_ERROR = "expression_error"
 OBJECT_NOT_FOUND = "object_not_found"
 OBJECT_EXISTS = "object_exists"
+NOT_PERMITTED = "not_permitted"
+"""A `writes:` policy does not allow the row this run would have left behind.
+
+Not retryable: the same caller asking for the same change gets the same answer. Its message names the
+policy and never a value, neither the row's nor the caller's."""
 AMBIGUOUS_KEY = "ambiguous_key"
 WRITE_FAILED = "write_failed"
 CONFLICT = "conflict"

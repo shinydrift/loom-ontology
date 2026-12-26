@@ -57,11 +57,14 @@ governance:                       # optional · what this deployment withholds, 
       objectType: Customer
       when: "principal.groups contains 'gold-desk'"  # which callers this applies to · rows only
       rows: "object.tier == 'gold'"
+    - name: orders-in-own-name
+      objectType: Order
+      writes: "object.customerId == principal.sub"   # and what a change may leave behind
 ```
 
 ## 6.1 `governance`
 
-**A policy may name the caller, and exactly half of one may.** `rows:` can be conditioned on who is
+**A policy may name the caller, except in a mask.** `rows:` and `writes:` can be conditioned on who is
 asking — by a `when:` guard, by a `principal.<claim>` inside the predicate, or both. `mask:` cannot,
 ever, and that split follows from the first rule below rather than from what is built: a mask
 *announces itself* in the tool description, the `filter` schema and `masked`, and §7 says the tool
@@ -187,12 +190,36 @@ simpler — make every leaf definitely true or false on both planes — fails op
 
 *Applied to every governed table a read touches*, so a link is not the way around a filter: you
 cannot traverse *from* a customer this deployment does not show you, and you cannot land on one.
-And *the write path gates the row it read, never the row it writes* — a `modify` may move a row out
-of the predicate, which is what a soft delete is. One consequence is deliberate and worth naming: a
+And *`rows:` gates the row the write path read, never the row it writes* — a `modify` may move a row
+out of the predicate, which is what a soft delete is. (Judging the row it writes is `writes:`, below.) One consequence is deliberate and worth naming: a
 `create` still reports `object_exists` for a key held by a row the policy excludes, because that
 check has to be physical or two creates manufacture a duplicate primary key nothing can repair. On
 that one path a predicate hides rows and not keys, and what it discloses is confined to *something
 exists under the key you supplied*.
+
+**`writes:` says what a caller may write.** `rows:` decides which rows an action can reach, and
+nothing about the row it leaves, so with `rows:` alone a caller can create an order in somebody
+else's name. A `writes:` rule is held against the row **as it would be afterwards**, and a change
+that does not satisfy it is refused:
+
+- It covers `create` and `modify`. For a modify, the row judged is the one that was read with the
+  effect on top, so a rule may name a property the action does not set. A `delete` leaves no row;
+  which rows a caller may delete is what `rows:` decides.
+- It is written like `rows:`: the same narrowed §5, the same `principal.<claim>`, the same `when:`
+  guard. It holds **only on true**, so a null it cannot order, or a claim the token does not carry,
+  refuses the change.
+- Every rule on a type must hold. A refusal is `not_permitted`, one per rule that said no. It names
+  the policy and no value, it is not retryable, and a `dryRun` gives the same answer. Like any other
+  refusal of a run that named a row, it is recorded in the edit log.
+- A rule may not name a property a policy masks, because a refusal would then say something about the
+  withheld value. That pairing is refused at startup.
+- It has no effect on reads. `loom query` still works against a config whose only mention of a caller
+  is in `writes:`; `loom run`, and a stdio server with `mcp.writes: true`, refuse it.
+
+Unlike a row predicate it **announces itself**, in the description of each `run_` tool it applies to:
+the row being judged is the caller's own, so saying no reveals nothing. A deployment with no `writes:`
+serves the same tool list as before. It governs actions only. `loom ingest` is run by an operator and
+has no caller to hold it to; `governance.ingest` is its switch.
 
 **`edit_log` is a posture, not a policy — which is why it sits beside `policies:` rather than in
 it.** `audit:` was reserved inside the policy grammar for two slices, and it named two clauses that

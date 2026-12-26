@@ -131,7 +131,8 @@ Each of those sentences was a decision with an argument behind it, and the argum
 | Governance — row predicates | ✅ `rows:`, compiled on one plane and evaluated on the other |
 | Governance — the edit log under a policy | ✅ `governance.edit_log: required` (retention refused) |
 | Attested identity over MCP | ✅ `mcp.auth` — a bearer token this deployment checked |
-| Governance — policies that name the caller | ✅ `when:` and `principal.<claim>`, rows only |
+| Governance — policies that name the caller | ✅ `when:` and `principal.<claim>`, in `rows:` and `writes:` |
+| Governance — what a caller may write | ✅ `writes:`, checked against the row a change would leave |
 | Fully typed object filters | ✅ `filter: {salesDate: {gte: …, lt: …}}`, scalars, ANDed |
 | Membership filters | ✅ `filter: {tier: {in: [...]}}` — null-safe, empty list refused |
 | Bulk ingest — a declared load, checked and recorded | ✅ `loom ingest`, `_loom_meta.loads` |

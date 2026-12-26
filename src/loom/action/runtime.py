@@ -95,6 +95,7 @@ from .result import (
     FAILED,
     LOG_FAILED,
     MISSING_PARAMETER,
+    NOT_PERMITTED,
     OBJECT_EXISTS,
     OBJECT_NOT_FOUND,
     PREVIEWED,
@@ -429,6 +430,10 @@ class _Run:
         if self.failures:
             return self._result(REFUSED, key=key, before=before, snapshot=snapshot)
 
+        self._permitted(row, values, key)
+        if self.failures:
+            return self._result(REFUSED, key=key, before=before, snapshot=snapshot)
+
         after = self._after(before, values, key)
         if self.dry_run:
             return self._result(PREVIEWED, key=key, before=before, after=after, snapshot=snapshot)
@@ -550,7 +555,8 @@ class _Run:
         refusing it would break the pair this feature exists for. `create` has no `before` and is
         therefore not gated at all: a created row may land outside the policy and be unreadable a
         moment later, which is visibly the same thing as a soft delete and is the caller's own
-        doing, with values the caller supplied.
+        doing, with values the caller supplied. A deployment that wants the result judged as well
+        says so with `writes:`, which is `_permitted`.
 
         What a `create` *does* still report is `object_exists` for a row the policy excludes, and
         that is one deliberate existence oracle rather than an oversight. The check above has to be
@@ -558,13 +564,42 @@ class _Run:
         primary key `_read` refuses forever after and Loom can never repair. So on this one path a
         row predicate hides rows and not keys, and what leaks is confined to *something exists under
         the key you supplied* — no property of it, and a key the caller chose."""
+        expr = self._policies().predicate_for(self.target.api_name)
+        return expr is None or admits(expr, self._properties(row))
+
+    def _permitted(self, row: Mapping[str, Any] | None, values: Mapping[str, Any], key: Any) -> None:
+        """Hold every `writes:` rule against the row this run would leave behind, or refuse.
+
+        **After the values and before the write**, so a preview refuses exactly what the run would.
+        The row judged is the whole of it — for a modify, the row as read with the effect on top — so
+        a rule can be about a property this action does not set. A property nobody gave a value is
+        null, and a rule that cannot be decided over a null does not hold: `admits` again, failing in
+        the direction that writes less.
+
+        A delete leaves no row behind, so it has nothing to judge. Which rows a caller may delete is
+        what `rows:` already decides."""
+        if self.action.effect.op == "deleteObject":
+            return
+        rules = self._policies().write_rules_for(self.target.api_name)
+        if not rules:
+            return
+        result = {**self._properties(row or {}), **values, self.target.primary_key: key}
+        for name, expr in rules:
+            if not admits(expr, result):
+                self._fail(
+                    NOT_PERMITTED,
+                    f"policy '{name}' does not allow this caller to write this "
+                    f"{self.target.api_name}. Nothing was changed",
+                    {"policy": name},
+                )
+
+    def _policies(self) -> PolicySet:
         if not self.rt.policies.decided:
             raise ActionError(
                 "this runtime holds policies that were never decided for a caller — a run must use "
                 "the set selected for the principal of the call in flight (PolicyProgram.select)"
             )
-        expr = self.rt.policies.predicate_for(self.target.api_name)
-        return expr is None or admits(expr, self._properties(row))
+        return self.rt.policies
 
     def _properties(self, row: Mapping[str, Any]) -> dict[str, Any]:
         """The physical row as the ontology sees it: declared properties, nothing withheld.

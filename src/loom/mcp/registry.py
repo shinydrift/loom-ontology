@@ -66,7 +66,7 @@ from typing import TYPE_CHECKING, Any
 from .. import filters
 from .._shape import snake_case, suggest
 from ..auth import current_principal
-from ..governance import PolicyProgram
+from ..governance import PolicyProgram, PolicySet
 from ..model import Action, ObjectType
 from ..resolver import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, Resolver
 
@@ -888,9 +888,23 @@ def _run_tool(
         # that pairing is refused before a deployment starts — so the sentence only ever describes
         # neighbours on the row.
         description=_described(action.status, _run_description(action, target, pk.name))
-        + _withheld(runtime.policies.masked(target.api_name)),
+        + _withheld(runtime.policies.masked(target.api_name))
+        + _limited(runtime.policies, action, target),
         input_schema=schema,
         handler=handler,
+    )
+
+
+def _limited(policies: PolicySet, action: Action, target: ObjectType) -> str:
+    """That this deployment limits what may be written, said to every caller in the same words.
+
+    Which callers a rule applies to varies and this does not, because the tool set is one for all of
+    them. Nothing is added when no `writes:` rule names the type."""
+    if action.operation == "delete" or not policies.write_rules_for(target.api_name):
+        return ""
+    return (
+        " This deployment limits what each caller may write here: a change it does not allow comes "
+        "back 'refused' with the code 'not_permitted', and trying it again will not help."
     )
 
 

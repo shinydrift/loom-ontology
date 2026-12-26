@@ -141,7 +141,7 @@ are still there and the fix is out of band.
 cause is an exception. A run comes back with a status (`applied` · `previewed` · `refused` ·
 `failed`) and a list of failures, each carrying a code from a closed set — `missing_parameter`,
 `unknown_parameter`, `type_error`, `validation_failed`, `expression_error`, `object_not_found`,
-`object_exists`, `ambiguous_key`, `write_failed`, `conflict`, `log_failed`. A failed rule carries the spec's own
+`object_exists`, `not_permitted`, `ambiguous_key`, `write_failed`, `conflict`, `log_failed`. A failed rule carries the spec's own
 `message`, verbatim. Every rule is evaluated rather than stopping at the first failure, for the
 same reason `loom validate` reports every problem at once.
 

@@ -44,6 +44,14 @@ site below is untouched, reading a set that is already decided. The M5 sentence 
 give way — `PolicySet.masks`' *resolved once at bind* — **did not**, because masks turned out not to
 be conditionable at all; what gives way is only the sentence about `filters`.
 
+**`writes:` says what a caller may write, and it is the one clause that answers out loud.** A
+`rows:` predicate decides which rows an action can reach; it says nothing about the row an action
+leaves behind, so on its own it lets a caller create a row for somebody else. `writes:` is the same
+kind of predicate held against the row *as it would be afterwards*, and a change that does not
+satisfy it is refused as `not_permitted`. That is no existence oracle, because the row being judged
+is the one the caller is trying to write. It never touches a read, so `for_reading` drops it and
+`loom query` still works against a config whose only mention of a caller is a `writes:`.
+
 **Where a missing claim goes, and why it is not the same answer as an unattestable surface.** Both
 are cases of *cannot decide*, and they end differently under one rule: **decidable at pairing time
 with somebody to tell → refuse; decidable only per call, with only the caller to tell → withhold
@@ -147,7 +155,7 @@ reservation re-adds eight lines and its own test.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ._shape import check_keys, suggest
 from .auth import ClaimType, Principal, readable_claims
@@ -158,7 +166,7 @@ from .model import Ontology, properties_in_play
 from .predicate import check as check_predicate
 from .predicate import check_guard, fold, guard_truth
 
-ENFORCED_KEYS = frozenset({"name", "objectType", "mask", "rows", "when"})
+ENFORCED_KEYS = frozenset({"name", "objectType", "mask", "rows", "writes", "when"})
 """The keys a policy may carry, all of which change what a caller gets.
 
 **There is no `RESERVED_KEYS` any more, and its deletion is the point rather than tidying.** It held
@@ -250,14 +258,18 @@ class Policy:
     mask: tuple[str, ...] = ()
     rows: Expr | None = None
     when: Expr | None = None
+    writes: Expr | None = None
+    """What must hold of a row a create or a modify would leave behind. Same subset as `rows`."""
 
     @property
     def conditional(self) -> bool:
         """Whether this policy's effect depends on who is calling.
 
-        A guard or a `principal.` reference inside the predicate — both fold at selection, and
+        A guard or a `principal.` reference inside a predicate — both fold at selection, and
         either one means this policy cannot be decided without a caller."""
-        return self.when is not None or (self.rows is not None and _names_a_principal(self.rows))
+        return self.when is not None or any(
+            _names_a_principal(expr) for expr in (self.rows, self.writes) if expr is not None
+        )
 
 
 @dataclass(frozen=True)
@@ -294,6 +306,9 @@ class PolicySet:
     masks: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     filters: Mapping[str, tuple[tuple[str, Expr], ...]] = field(default_factory=dict)
     decided: bool = True
+    write_rules: Mapping[str, tuple[tuple[str, Expr], ...]] = field(default_factory=dict)
+    """Object type -> the policies that limit what may be written to it. `filters`' shape, for its
+    reasons, held against the row a change would leave instead of the row it reads."""
 
     def __post_init__(self) -> None:
         # A `PolicySet` holding policies whose masks are not in the resolution is the failure this
@@ -347,9 +362,21 @@ class PolicySet:
                 f"policy {', '.join(unfiltered)} declares a row filter that is not in the "
                 "resolution — a PolicySet must be built by bind_policies()"
             )
+        unlimited = [
+            p.name
+            for p in self.policies
+            if p.writes is not None
+            and p.when is None
+            and p.name not in {name for entries in self.write_rules.values() for name, _ in entries}
+        ]
+        if unlimited:
+            raise ValueError(
+                f"policy {', '.join(unlimited)} declares a 'writes' rule that is not in the "
+                "resolution — a PolicySet must be built by bind_policies()"
+            )
         unattributed = [
             f"{object_type} (by '{name}')"
-            for object_type, entries in self.filters.items()
+            for object_type, entries in (*self.filters.items(), *self.write_rules.items())
             for name, _ in entries
             if name not in declared
         ]
@@ -377,6 +404,12 @@ class PolicySet:
         announces itself because the property names are already in the spec, and a row predicate
         does not because the rows are the data. See `governance.py`'s two rules."""
         return tuple(name for name, _ in self.filters.get(object_type, ()))
+
+    def write_rules_for(self, object_type: str) -> tuple[tuple[str, Expr], ...]:
+        """Every policy that limits what may be written to this type. All of them must hold.
+
+        Pairs rather than one combined expression, because the refusal names the policy that said no."""
+        return self.write_rules.get(object_type, ())
 
     def predicate_for(self, object_type: str) -> Expr | None:
         """Every policy's row filter for this type, as one expression, or None if none filters it.
@@ -422,6 +455,7 @@ class PolicyProgram:
     masks: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     filters: Mapping[str, tuple[Policy, ...]] = field(default_factory=dict)
     claims: Mapping[str, ClaimType] = field(default_factory=dict)
+    write_rules: Mapping[str, tuple[Policy, ...]] = field(default_factory=dict)
     _decided: PolicySet | None = field(default=None, compare=False, repr=False)
     """The one answer, built once, for a program no caller can change — see `select`.
 
@@ -475,16 +509,40 @@ class PolicyProgram:
                 "left, which would show this caller more than the served surface shows"
             )
         values = readable_claims(principal, self.claims)
-        filters: dict[str, tuple[tuple[str, Expr], ...]] = {}
-        for object_type, policies in self.filters.items():
-            applied = tuple(
-                (p.name, fold(p.rows, values))
-                for p in policies
-                if p.when is None or guard_truth(p.when, values) is not False
-            )
-            if applied:
-                filters[object_type] = applied
-        return PolicySet(policies=self.policies, masks=self.masks, filters=filters)
+
+        def decided(entries: Mapping[str, tuple[Policy, ...]], clause: str):
+            out: dict[str, tuple[tuple[str, Expr], ...]] = {}
+            for object_type, policies in entries.items():
+                applied = tuple(
+                    (p.name, fold(getattr(p, clause), values))
+                    for p in policies
+                    if p.when is None or guard_truth(p.when, values) is not False
+                )
+                if applied:
+                    out[object_type] = applied
+            return out
+
+        return PolicySet(
+            policies=self.policies,
+            masks=self.masks,
+            filters=decided(self.filters, "rows"),
+            write_rules=decided(self.write_rules, "writes"),
+        )
+
+    def for_reading(self) -> PolicyProgram:
+        """This program without its `writes:` rules, for a surface that cannot change anything.
+
+        What a caller may write has no bearing on what they may read, so a policy whose only mention
+        of the caller is in `writes:` is no reason to refuse a read. Every `rows:`, `mask:` and
+        `when:` that decides a read is still here."""
+        if not self.write_rules:
+            return self
+        kept = tuple(
+            replace(p, writes=None)
+            for p in self.policies
+            if p.rows is not None or p.mask
+        )
+        return replace(self, policies=kept, write_rules={})
 
     def announcements(self) -> PolicySet:
         """What this deployment says about itself, for the tool set and the banner — never for a read.
@@ -504,6 +562,10 @@ class PolicyProgram:
                 for object_type, policies in self.filters.items()
             },
             decided=decided,
+            write_rules={
+                object_type: tuple((p.name, p.writes) for p in policies if p.writes is not None)
+                for object_type, policies in self.write_rules.items()
+            },
         )
 
 
@@ -607,14 +669,15 @@ def parse_policies(raw: object, loc: SourceLoc, diag: Diagnostics) -> tuple[Poli
             continue
 
         mask, rows, when = entry.get("mask"), entry.get("rows"), entry.get("when")
-        if mask is None and rows is None:
+        writes = entry.get("writes")
+        if mask is None and rows is None and writes is None:
             # Not a warning. A policy that withholds nothing is the shape this module exists to
             # prevent: it reads, to whoever wrote it and to whoever reviews the deployment, exactly
             # like one that is protecting something.
             diag.error(
                 f"{ctx} withholds nothing", loc,
-                "give it a 'mask' of property names, a 'rows' predicate, or both — a policy with no "
-                "effect reads like protection"
+                "give it a 'mask' of property names, a 'rows' predicate or a 'writes' rule — a policy "
+                "with no effect reads like protection"
                 + ("; 'when:' says who a policy applies to, not what it withholds" if when else ""),
             )
             continue
@@ -659,37 +722,40 @@ def parse_policies(raw: object, loc: SourceLoc, diag: Diagnostics) -> tuple[Poli
             except ExprError as e:
                 diag.error(f"{ctx}: 'when' is not a valid expression: {e}", loc)
                 continue
-            if rows is None:
+            if rows is None and writes is None:
                 diag.error(
                     f"{ctx} carries 'when:' and withholds nothing", loc,
                     "a guard says which callers a policy applies to; without a 'rows:' predicate "
-                    "there is no policy for it to guard",
+                    "or a 'writes:' rule there is no policy for it to guard",
                 )
                 continue
 
-        predicate: Expr | None = None
-        if rows is not None:
-            # Parsed here and checked against the ontology at bind, the same two phases the whole
-            # module splits along: this runs where the config is read and there is no spec in hand,
-            # so it can say "that is not an expression" and nothing about what it may say.
-            if not isinstance(rows, str) or not rows.strip():
-                diag.error(f"{ctx}: 'rows' must be an expression, got {rows!r}", loc)
+        # Parsed here and checked against the ontology at bind, the same two phases the whole
+        # module splits along: this runs where the config is read and there is no spec in hand, so
+        # it can say "that is not an expression" and nothing about what it may say.
+        predicates: dict[str, Expr] = {}
+        for key, text in (("rows", rows), ("writes", writes)):
+            if text is None:
                 continue
+            if not isinstance(text, str) or not text.strip():
+                diag.error(f"{ctx}: '{key}' must be an expression, got {text!r}", loc)
+                break
             try:
-                predicate = parse_expr(rows)
+                predicates[key] = parse_expr(text)
             except ExprError as e:
-                diag.error(f"{ctx}: 'rows' is not a valid expression: {e}", loc)
-                continue
-
-        out.append(
-            Policy(
-                name=name,
-                object_type=object_type.strip(),
-                mask=columns,
-                rows=predicate,
-                when=guard,
+                diag.error(f"{ctx}: '{key}' is not a valid expression: {e}", loc)
+                break
+        else:
+            out.append(
+                Policy(
+                    name=name,
+                    object_type=object_type.strip(),
+                    mask=columns,
+                    rows=predicates.get("rows"),
+                    when=guard,
+                    writes=predicates.get("writes"),
+                )
             )
-        )
     return tuple(out)
 
 
@@ -737,6 +803,7 @@ def bind_policies(
     problems: list[str] = []
     masks: dict[str, dict[str, str]] = {}
     filters: dict[str, list[Policy]] = {}
+    write_rules: dict[str, list[Policy]] = {}
     declared_claims = dict(claims or {})
 
     for policy in policies:
@@ -810,19 +877,39 @@ def bind_policies(
                 f"'{policy.rows.raw}': {refusal}"
                 for refusal in refusals
             ]
-            guard_refusals = (
-                check_guard(policy.when, declared_claims) if policy.when is not None else []
-            )
+            if not refusals:
+                filters.setdefault(obj.api_name, []).append(policy)
+
+        if policy.writes is not None:
+            # The same subset for the same reason, though only one evaluator reads this one: a
+            # missing value must decide the same way here as it does in `rows:`, and a deployment
+            # writing both should not have to learn two languages.
+            refusals = check_predicate(policy.writes, obj, ontology.object_types, declared_claims)
+            problems += [
+                f"policy '{policy.name}' limits what may be written to '{obj.api_name}' by "
+                f"'{policy.writes.raw}': {refusal}"
+                for refusal in refusals
+            ]
+            if not refusals:
+                write_rules.setdefault(obj.api_name, []).append(policy)
+
+        if policy.when is not None:
             problems += [
                 f"policy '{policy.name}' applies when '{policy.when.raw}': {refusal}"
-                for refusal in guard_refusals
+                for refusal in check_guard(policy.when, declared_claims)
             ]
-            if not refusals and not guard_refusals:
-                filters.setdefault(obj.api_name, []).append(policy)
-        elif policy.when is not None:  # pragma: no cover - parse_policies refuses a guard with no rows
-            problems.append(
-                f"policy '{policy.name}' carries a guard and no 'rows:' predicate to guard"
-            )
+
+    # After the loop, because the mask and the rule may be two policies in either order.
+    for api_name, limited in write_rules.items():
+        for policy in limited:
+            named = {ref.path[1] for ref in policy.writes.refs() if ref.path[0] == "object"}
+            for name in sorted(named & set(masks.get(api_name, {}))):
+                problems.append(
+                    f"policy '{policy.name}' limits what may be written to '{api_name}' by "
+                    f"'{name}', which policy '{masks[api_name][name]}' masks — whether a write is "
+                    "refused would then tell the caller about a value this deployment withholds. "
+                    "Withhold the property or write a rule about it, not both"
+                )
 
     if problems:
         lines = ["governance policies do not fit this ontology:"]
@@ -842,6 +929,7 @@ def bind_policies(
         masks=ordered,
         filters={name: tuple(entries) for name, entries in filters.items()},
         claims=declared_claims,
+        write_rules={name: tuple(entries) for name, entries in write_rules.items()},
     )
 
 
