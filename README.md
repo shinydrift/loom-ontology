@@ -126,6 +126,7 @@ Each of those sentences was a decision with an argument behind it, and the argum
 | Edit-log (audit) table | ✅ `_loom_meta.edits` |
 | MCP `run_<action>` tools | ✅ `mcp.writes: true` |
 | HTTP transport | ✅ `mcp.transport: http` |
+| Request log, health checks and metrics | ✅ `mcp.request_log`, `/healthz`, `/readyz`, `mcp.metrics` |
 | Capability negotiation | ✅ refused at wiring, not narrowed |
 | Governance — column masking | ✅ `governance.policies` |
 | Governance — row predicates | ✅ `rows:`, compiled on one plane and evaluated on the other |

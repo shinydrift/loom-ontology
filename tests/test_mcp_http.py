@@ -91,7 +91,7 @@ def served(tmp_path_factory):
     config.write_text(
         config.read_text().replace(
             "  transport: stdio\n",
-            f"  transport: http\n  port: {port}\n  writes: true\n  actor: {ACTOR}\n",
+            f"  transport: http\n  port: {port}\n  metrics: true\n  writes: true\n  actor: {ACTOR}\n",
         )
     )
 
@@ -513,3 +513,26 @@ def test_every_human_facing_line_goes_to_stderr(served):
     assert f"every run recorded as actor '{ACTOR}'" in banner
     # The scaling claim, said rather than discovered.
     assert "up to 4 reads at a time · changes run one at a time" in banner
+
+
+# ---- what an operator can ask it --------------------------------------------------
+
+
+def test_probes_and_metrics_answer_without_a_client_and_whatever_host_was_asked_for(served, session):
+    base = served.url.removesuffix("/mcp")
+    asked_as = {"Host": "10.0.0.7:8000"}  # how a kubelet reaches a pod, and not in the allow-list
+    assert httpx2.get(f"{base}/healthz", headers=asked_as).json() == {"status": "ok"}
+    ready = httpx2.get(f"{base}/readyz", headers=asked_as)
+    assert (ready.status_code, ready.json()) == (200, {"status": "ready"})
+
+    assert httpx2.post(served.url, json={}, headers={**PROTOCOL_HEADERS, **asked_as}).status_code == 421
+    text = httpx2.get(f"{base}/metrics").text
+    assert 'loom_calls_total{tool="get_customer",outcome="ok"}' in text
+    assert 'loom_http_rejected_total{status="421"}' in text
+
+
+def test_each_call_is_a_line_on_stderr(served, session):
+    lines = [json.loads(line) for line in served.stderr.read_text().splitlines() if line.startswith("{")]
+    calls = [line for line in lines if line["event"] == "call"]
+    assert {"get_customer", "traverse"} <= {line["tool"] for line in calls}
+    assert all(set(line) == {"time", "event", "tool", "ms", "outcome"} for line in calls)

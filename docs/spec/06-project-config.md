@@ -26,6 +26,8 @@ mcp:
   path: /mcp                      # http only
   allowed_hosts: []               # http only · Host allow-list; derived on a loopback bind
   concurrent_reads: 4             # reads that may run at once, 1 to 64 · changes run one at a time
+  request_log: true               # a line per call on stderr · default on over http, off over stdio
+  metrics: false                  # http only · serve /metrics for Prometheus
   auth:                           # http only · the authorization server this deployment believes
     issuer: https://issuer.example
     audience: loom-prod
@@ -355,6 +357,31 @@ Changes (`run_` tools, `dryRun` included) always run one at a time and queue sep
 change never takes a read's place. Each running read holds the rows it scanned in memory until it
 answers, which is what makes this a setting. `1` turns overlapping off altogether: every call, read or
 change, waits for the one before it.
+
+*Running it.* Over HTTP three more paths answer beside `mcp.path`, and `mcp.path` may not be one of
+them. None needs a token or checks `Host`, since a load balancer has neither to give, and none says
+anything about the data.
+
+| path | answers |
+|---|---|
+| `/healthz` | `200` while the process can answer at all. Use it to decide on a restart |
+| `/readyz` | `200` when every catalog can load a table, otherwise `503`, reused for 5 seconds. Use it to decide on sending traffic |
+| `/metrics` | with `metrics: true`: calls by tool and outcome, how long they took, how many are running, and HTTP requests refused |
+
+`request_log` writes one line of JSON to stderr per call:
+
+```
+{"time": "2026-12-27T09:00:00.000Z", "event": "call", "tool": "run_upgrade_tier", "ms": 81.2, "outcome": "applied"}
+```
+
+`outcome` is `ok`, `error` (the caller used the tool wrongly), `crashed` (a bug or a broken backend,
+with `error` saying what), or for an action the status of the run. Arguments, results and callers are
+never written to it, though the text of a crash may quote a value; who changed what is in `_loom_meta.edits`. A request turned away before any tool ran, such
+as one with a bad token, is a `rejected` line with its HTTP status, and a failed readiness check is a
+`not_ready` line with the reason. With `concurrent_reads: 1` a long call also holds up `/healthz`.
+
+A bind that is not loopback, with no `auth`, starts with a warning: anyone who can reach the port can
+read everything the server serves.
 
 ## 6.2 `ingest` — how rows get in, in bulk
 
