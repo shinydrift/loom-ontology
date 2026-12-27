@@ -71,6 +71,7 @@ from ..catalog.base import (
     Catalog,
     CatalogError,
     ConcurrencyError,
+    UnknownOutcomeError,
     bulk_writer_for,
     load_log_writer_for,
 )
@@ -107,6 +108,7 @@ from .result import (
     TYPE_ERROR,
     UNMAPPED_COLUMN,
     WRITE_FAILED,
+    WRITE_UNKNOWN,
     Failure,
     IngestResult,
 )
@@ -361,7 +363,15 @@ class _Load:
             )
             return self._refuse(catalog, identity, batch, snapshot=snapshot)
         except CatalogError as e:
-            self._fail(WRITE_FAILED, str(e), {"table": table})
+            if isinstance(e, UnknownOutcomeError):
+                self._fail(
+                    WRITE_UNKNOWN,
+                    f"{e}. Look for loom.load_id {identity} in the table's snapshots before running "
+                    f"it again",
+                    {"table": table, "readSnapshotId": snapshot},
+                )
+            else:
+                self._fail(WRITE_FAILED, str(e), {"table": table})
             return self._record(
                 self._result(FAILED, load_id=identity, batch=batch, snapshot=snapshot),
                 catalog,

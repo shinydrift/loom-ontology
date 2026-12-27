@@ -126,6 +126,7 @@ Each of those sentences was a decision with an argument behind it, and the argum
 | Edit-log (audit) table | ✅ `_loom_meta.edits` |
 | MCP `run_<action>` tools | ✅ `mcp.writes: true` |
 | HTTP transport | ✅ `mcp.transport: http` |
+| Request log, health checks and metrics | ✅ `mcp.request_log`, `/healthz`, `/readyz`, `mcp.metrics` |
 | Capability negotiation | ✅ refused at wiring, not narrowed |
 | Governance — column masking | ✅ `governance.policies` |
 | Governance — row predicates | ✅ `rows:`, compiled on one plane and evaluated on the other |
@@ -143,6 +144,7 @@ Each of those sentences was a decision with an argument behind it, and the argum
 | Whole documents — search by meaning too | ✅ one vector per passage, merged with the words; `loom embed --watch` keeps up |
 | Semantic search — ranking across a link (`via`) | ✅ `via: {placedBy: {tier: gold}}` — existential, semi-joined, governed both ends |
 | Drafting a spec from a file | ✅ `loom infer` — parquet, writes nothing, does not validate |
+| Table upkeep — merge small files, expire old snapshots | ✅ `loom compact` |
 | Ordered loads | ✅ `sequences:` + `loom sequence` — stops at the first refusal, `_loom_meta.sequences` |
 
 ## Installing a release

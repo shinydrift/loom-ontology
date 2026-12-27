@@ -12,6 +12,7 @@ reports spec and config problems in a single pass.
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,14 +75,18 @@ _INGEST_KEYS = {"name", "objectType", "mode", "format", "columns"}
 _SEQUENCE_KEYS = {"name", "loads"}
 _CATALOG_KEYS = {"type", "uri", "warehouse", "auth", "properties"}
 _ENGINE_KEYS = {"type", "options"}
-_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads"}
+_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads", "request_log", "metrics"}
+_ENGINE_SIZES = {"max_scan", "memory_limit", "max_temp_directory_size"}
+_ENGINE_OPTIONS = _ENGINE_SIZES | {"threads", "temp_directory"}
+_SIZE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT])(i?)B$", re.IGNORECASE)
 _AUTH_KEYS = {"issuer", "audience", "jwks_uri", "clock_skew", "claims"}
 _EMBEDDING_KEYS = {"provider", "model"}
 """No `dims`. It is a property of the model, so declaring it beside the model name is a chance to
 declare it *wrong* — and the failure of a mismatch is silent rather than loud: vectors of the
 declared width get written, ranked against each other, and mean nothing. The provider is asked
 instead, and what it answers is recorded per row in the sidecar as an observed fact."""
-_ADDRESS_KEYS = ("host", "port", "path", "allowed_hosts")
+_ADDRESS_KEYS = ("host", "port", "path", "allowed_hosts", "metrics")
+_OPERATOR_PATHS = ("/healthz", "/readyz", "/metrics")
 """The keys that only mean something once the transport has an address. stdio has none, and a
 config that sets them under `transport: stdio` is refused rather than ignored — the rule
 `_check_governance` states, applied to a second set of keys that would otherwise be silently
@@ -213,6 +218,17 @@ class McpConfig:
     it stays the default. What it costs is stated where the cost is enforced: without it, a
     non-loopback bind may not write, because `actor` names a deployment and nobody checked who
     called."""
+
+    request_log: bool | None = None
+    """Whether to write a line per call to stderr, or None for on over HTTP and off over stdio.
+
+    A spawned server's stderr belongs to the client that spawned it, which may show it to a person."""
+    metrics: bool = False
+    """Whether `/metrics` is served. Off by default, because it is readable without a token."""
+
+    @property
+    def logs_requests(self) -> bool:
+        return self.transport == "http" if self.request_log is None else self.request_log
 
     @property
     def is_loopback(self) -> bool:
@@ -560,7 +576,32 @@ def _parse_engine(raw: object, loc: SourceLoc, diag: Diagnostics) -> EngineConfi
     if not isinstance(options, dict):
         diag.error("'engine.options' must be a mapping", loc)
         options = {}
-    return EngineConfig(type=str(etype), options=options)
+    return _checked_engine(str(etype), options, loc, diag)
+
+
+def parse_size(raw: object) -> int:
+    """`512MB` or `2GiB` as bytes. The unit is required: a bare number could mean either."""
+    match = _SIZE.match(raw.strip()) if isinstance(raw, str) else None
+    if match is None or not float(match[1]):
+        raise ValueError(f"{raw!r} is not a size — write it like 512MB or 2GiB")
+    return int(float(match[1]) * (1024 if match[3] else 1000) ** (1 + "KMGT".index(match[2].upper())))
+
+
+def _checked_engine(etype: str, options: dict, loc: SourceLoc, diag: Diagnostics) -> EngineConfig:
+    """Options are a closed set. These were once read and ignored, so a limit that will not be applied
+    has to be an error rather than a line in a file that looks like protection."""
+    check_keys(options, _ENGINE_OPTIONS, loc, diag, "engine.options")
+    for name in sorted(_ENGINE_SIZES & options.keys()):
+        try:
+            parse_size(options[name])
+        except ValueError as e:
+            diag.error(f"'engine.options.{name}': {e}", loc)
+    threads = options.get("threads", 1)
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        diag.error(f"'engine.options.threads' must be a positive integer, got {threads!r}", loc)
+    if not isinstance(options.get("temp_directory", ""), str):
+        diag.error("'engine.options.temp_directory' must be a path", loc)
+    return EngineConfig(type=etype, options=options)
 
 
 def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
@@ -603,7 +644,16 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         )
         concurrent = DEFAULT_CONCURRENT_READS
 
+    switches = {}
+    for key in ("request_log", "metrics"):
+        switches[key] = raw.get(key)
+        if switches[key] is not None and not isinstance(switches[key], bool):
+            diag.error(f"'mcp.{key}' must be true or false, got {switches[key]!r}", loc)
+            switches[key] = None
+
     host, port, path, allowed_hosts = _parse_address(raw, loc, diag)
+    if path in _OPERATOR_PATHS:
+        diag.error(f"'mcp.path' is {path!r}, which is one Loom answers itself — choose another", loc)
     config = McpConfig(
         name=str(raw.get("name") or "loom"),
         transport=str(transport),
@@ -616,6 +666,8 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         concurrent_reads=concurrent,
         embedding=_parse_embedding(raw.get("embedding"), loc, diag),
         auth=_parse_auth(raw.get("auth"), loc, diag),
+        request_log=switches["request_log"],
+        metrics=bool(switches["metrics"]),
     )
     if declared:
         _check_transport_posture(config, raw, loc, diag)
@@ -863,6 +915,15 @@ def _check_transport_posture(config: McpConfig, raw: dict, loc: SourceLoc, diag:
             "declare 'mcp.auth' so every caller is attested and recorded by name, bind 127.0.0.1, "
             "or set 'writes: false'. `mcp.actor` names a deployment, not a caller, so without "
             "authentication every write here would be recorded under one name nobody checked",
+        )
+    elif not config.attests:
+        # A warning and not a refusal: a container binds 0.0.0.0 to be reached at all, and what can
+        # reach it from there is decided by a network this file cannot see.
+        diag.warn(
+            f"'mcp.host' is {config.host!r} with no 'mcp.auth', so anyone who can reach port "
+            f"{config.port} can read everything this server serves",
+            loc,
+            "declare 'mcp.auth' to require a token, or make sure the network lets in only who you mean",
         )
 
 

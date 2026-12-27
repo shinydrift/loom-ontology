@@ -15,7 +15,7 @@ catalogs:
     auth: { type: oauth2, ... }   # opaque to the spec; passed to the catalog client
 engine:
   type: duckdb                    # duckdb | trino | spark  (read path; §7 of the design)
-  options: {}                     # engine-specific
+  options: {}                     # limits: max_scan, memory_limit, threads · below
 mcp:
   name: loom
   transport: stdio                # stdio | http
@@ -26,6 +26,8 @@ mcp:
   path: /mcp                      # http only
   allowed_hosts: []               # http only · Host allow-list; derived on a loopback bind
   concurrent_reads: 4             # reads that may run at once, 1 to 64 · changes run one at a time
+  request_log: true               # a line per call on stderr · default on over http, off over stdio
+  metrics: false                  # http only · serve /metrics for Prometheus
   auth:                           # http only · the authorization server this deployment believes
     issuer: https://issuer.example
     audience: loom-prod
@@ -270,6 +272,24 @@ to stop working.
 
 *Retention is not here, and no key is coming for it* — see §9.2 and "Open edges".
 
+**`engine.options` is where one read's memory is bounded.** Everything is unset by default.
+
+| option | example | what it limits |
+|---|---|---|
+| `max_scan` | `512MB` | the rows **one read** may load from the lake, over every table it touches |
+| `memory_limit` | `1GB` | what DuckDB may use, shared by every read, to join, sort and rank |
+| `threads` | `2` | DuckDB's worker threads |
+| `temp_directory` | `/var/tmp/loom` | where DuckDB spills when it reaches `memory_limit` |
+| `max_temp_directory_size` | `10GB` | how much it may spill |
+
+`max_scan` is the one that matters most on a small machine. A read loads the columns it needs from
+every row its exact-value filters leave, before DuckDB sees any of them, so `memory_limit` alone does
+not bound it. A read that goes past `max_scan` is stopped with an error that says so, and other reads
+carry on. Up to `mcp.concurrent_reads` reads run at once, so allow for the two multiplied together.
+Decoding files takes some memory on top, a couple of hundred MB when they are large, so leave room.
+
+An option not in this table, or a size without a unit, is refused at load.
+
 **`engine.type` is negotiated against the ontology, not just resolved.** An adapter reports what it
 can do, and a spec implies what will be asked of it: declaring a link means a traverse joins two
 backing tables, declaring a *string* property `searchable` means a filter is a case-insensitive
@@ -337,6 +357,31 @@ Changes (`run_` tools, `dryRun` included) always run one at a time and queue sep
 change never takes a read's place. Each running read holds the rows it scanned in memory until it
 answers, which is what makes this a setting. `1` turns overlapping off altogether: every call, read or
 change, waits for the one before it.
+
+*Running it.* Over HTTP three more paths answer beside `mcp.path`, and `mcp.path` may not be one of
+them. None needs a token or checks `Host`, since a load balancer has neither to give, and none says
+anything about the data.
+
+| path | answers |
+|---|---|
+| `/healthz` | `200` while the process can answer at all. Use it to decide on a restart |
+| `/readyz` | `200` when every catalog can load a table, otherwise `503`, reused for 5 seconds. Use it to decide on sending traffic |
+| `/metrics` | with `metrics: true`: calls by tool and outcome, how long they took, how many are running, and HTTP requests refused |
+
+`request_log` writes one line of JSON to stderr per call:
+
+```
+{"time": "2026-12-27T09:00:00.000Z", "event": "call", "tool": "run_upgrade_tier", "ms": 81.2, "outcome": "applied"}
+```
+
+`outcome` is `ok`, `error` (the caller used the tool wrongly), `crashed` (a bug or a broken backend,
+with `error` saying what), or for an action the status of the run. Arguments, results and callers are
+never written to it, though the text of a crash may quote a value; who changed what is in `_loom_meta.edits`. A request turned away before any tool ran, such
+as one with a bad token, is a `rejected` line with its HTTP status, and a failed readiness check is a
+`not_ready` line with the reason. With `concurrent_reads: 1` a long call also holds up `/healthz`.
+
+A bind that is not loopback, with no `auth`, starts with a warning: anyone who can reach the port can
+read everything the server serves.
 
 ## 6.2 `ingest` — how rows get in, in bulk
 

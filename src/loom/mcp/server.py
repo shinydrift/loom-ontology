@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..action import ActionError, ActionRuntime
+from ..catalog.base import ScanTooLarge
 from ..config import DEFAULT_CONCURRENT_READS, LoomConfig, McpConfig
 from ..embed.match import Matcher
 from ..embed.provider import EmbeddingError
@@ -28,6 +29,7 @@ from ..governance import PolicyProgram
 from ..model import Ontology
 from ..resolver import Resolver, ResolverError
 from .registry import ToolSpec, build_tools
+from .telemetry import Readiness, Telemetry, counted, operator_routes
 
 
 @dataclass
@@ -37,6 +39,8 @@ class LoomMCPServer:
     tools: Mapping[str, ToolSpec]
     server_name: str = "loom"
     concurrent_reads: int = DEFAULT_CONCURRENT_READS
+    telemetry: Telemetry = field(default_factory=Telemetry)
+    readiness: Readiness | None = None
 
     @classmethod
     def from_resolver(
@@ -56,7 +60,15 @@ class LoomMCPServer:
         )
 
     def call(self, name: str, arguments: dict | None) -> tuple[str, bool]:
-        """Dispatch one tool call. Returns `(text, is_error)`.
+        """Dispatch one tool call and count it. Returns `(text, is_error)`; see `_dispatch`.
+
+        A name that is not a tool is counted as `unknown`: it is the caller's text, and a metric with
+        a label per typo grows without end."""
+        with self.telemetry.call(name if name in self.tools else "unknown") as seen:
+            return self._dispatch(name, arguments, seen)
+
+    def _dispatch(self, name: str, arguments: dict | None, seen: dict[str, str]) -> tuple[str, bool]:
+        """One tool call, as `(text, is_error)`.
 
         **`is_error` answers "did this call become a run?", never "did it succeed?"**
 
@@ -98,7 +110,7 @@ class LoomMCPServer:
             return refusal, True
         try:
             result = tool.handler(arguments or {})
-        except (ResolverError, ActionError, EmbeddingError) as e:
+        except (ResolverError, ActionError, EmbeddingError, ScanTooLarge) as e:
             # Every refusal Loom *authored* reaches a caller as the sentence it was written as.
             # `EmbeddingError` was not on this list and could reach it — a `match_` call on a
             # deployment without the `embed` extra came back `EmbeddingError: 'provider: local'
@@ -108,7 +120,10 @@ class LoomMCPServer:
         except Exception as e:
             # The fallback keeps the class name on purpose: anything arriving here is a bug rather
             # than a decision, and the type is the most useful thing a bug report can carry.
-            return f"{type(e).__name__}: {e}", True
+            seen["outcome"], seen["error"] = "crashed", f"{type(e).__name__}: {e}"
+            return seen["error"], True
+        run = name.startswith("run_") and isinstance(result, Mapping)
+        seen["outcome"] = result.get("status", "ok") if run else "ok"
         return json.dumps(result, indent=2, default=str), False
 
 
@@ -212,11 +227,24 @@ def build_server(ontology: Ontology, config: LoomConfig, catalogs: Mapping[str, 
         matcher=matching,
         concurrent_reads=config.mcp.concurrent_reads,
     )
+    server.telemetry = Telemetry(log=config.mcp.logs_requests)
+    server.readiness = Readiness(_catalogs_answer(ontology, open_cats), server.telemetry)
     # The announcing resolver, deliberately: what a caller of this function wants it for is the
     # banner — what this deployment withholds and which policies withhold it — and reading with it
     # is refused rather than answered with a set nobody selected. The reads happen through the
     # server, per call, where a caller has a name.
     return server, reads.announcing()
+
+
+def _catalogs_answer(ontology: Ontology, catalogs: Mapping[str, Any]):
+    """A check that raises unless every catalog can load one of the tables this ontology reads."""
+    one_each = {o.backing_catalog: o.backing_table for o in ontology.object_types.values()}
+
+    def check() -> None:
+        for catalog, table in one_each.items():
+            catalogs[catalog].current_snapshot_id(table)
+
+    return check
 
 
 def build_mcp_server(loom_server: LoomMCPServer):
@@ -414,7 +442,7 @@ async def serve_http(loom_server: LoomMCPServer, mcp: McpConfig) -> None:  # pra
     empty on purpose — no browser is a legitimate client of this endpoint, so any request that
     carries an `Origin` at all is one to refuse.
 
-    **No access log.** uvicorn writes its access log to stdout, and `cmd_serve` keeps every
+    **No access log from uvicorn.** `mcp.request_log` is the one there is. uvicorn writes its access log to stdout, and `cmd_serve` keeps every
     human-facing line on stderr. Not because stdout is the transport any more — over HTTP it is not
     — but because the banner is diagnostics, and one output shape that survives a third transport is
     worth more than one that is right for two."""
@@ -448,7 +476,14 @@ async def serve_http(loom_server: LoomMCPServer, mcp: McpConfig) -> None:  # pra
     # method as a request/response handler, so the ASGI app has to arrive as something that is
     # neither.
     app = Starlette(
-        routes=[Route(mcp.path, _authenticated(_Endpoint(manager), mcp), methods=["GET", "POST", "DELETE"])],
+        routes=[
+            Route(
+                mcp.path,
+                counted(_authenticated(_Endpoint(manager), mcp), loom_server.telemetry),
+                methods=["GET", "POST", "DELETE"],
+            ),
+            *operator_routes(loom_server.telemetry, loom_server.readiness, mcp.metrics),
+        ],
         lifespan=lifespan,
     )
     await uvicorn.Server(

@@ -1084,6 +1084,65 @@ def cmd_embed(args) -> int:
     return 0 if result.ok else 1
 
 
+def cmd_compact(args) -> int:
+    """Tidy the tables this ontology reads and the ones Loom keeps beside them.
+
+    Every action leaves a small file and a snapshot behind, in the table it changed and in the edit
+    log, and each one makes the next read and the next write a little slower. Merging files is always
+    done; shortening history is done only when `--expire` says how much to keep, because it is the one
+    half that gives something up."""
+    from datetime import UTC, datetime
+
+    diag = Diagnostics()
+    try:
+        ontology, config = _load_project(args.path, diag)
+    except SpecErrors as e:
+        print(str(e), file=sys.stderr)
+        return 1
+
+    from .catalog import CatalogError, open_catalogs
+    from .compact import build_compactor
+
+    before = datetime.now(UTC) - args.expire if args.expire else None
+    try:
+        runtime = build_compactor(ontology, open_catalogs(config))
+        plan = runtime.plan(before)
+        for item in plan:
+            print(item.describe(), file=sys.stderr)
+        work = [item for item in plan if item.pending]
+        if args.dry_run or not work:
+            if not work:
+                print("nothing to tidy", file=sys.stderr)
+            print(json.dumps([item.as_json() for item in plan], indent=2))
+            return 0
+        if not _confirmed(args.yes, "compact"):
+            print("aborted — nothing was written", file=sys.stderr)
+            return 1
+        done = []
+        for item in work:
+            done.append(runtime.tidy(item, before))
+            print(
+                f"{item.catalog}.{item.table}: {done[-1]['filesMerged']} fewer file(s), "
+                f"{done[-1]['snapshotsExpired']} snapshot(s) expired",
+                file=sys.stderr,
+            )
+    except CatalogError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(done, indent=2))
+    return 0
+
+
+def _age(text: str):
+    """`30d` or `12h`. An hour is the least: a write may still be looking for its own snapshot."""
+    from datetime import timedelta
+
+    unit = {"d": "days", "h": "hours"}.get(text[-1:])
+    if unit is None or not text[:-1].isdecimal() or not 1 <= int(text[:-1]) <= 36500:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an age — write 30d for days or 12h for hours")
+    return timedelta(**{unit: int(text[:-1])})
+
+
 def _embed_summary(result) -> str:
     embedded = result.rows_embedded + sum(p.embedded for p in result.passages)
     pruned = result.rows_pruned + sum(p.pruned for p in result.passages)
@@ -1171,6 +1230,9 @@ def cmd_serve(args) -> int:
     except SpecErrors as e:
         print(str(e), file=sys.stderr)
         return 1
+
+    for w in diag.warnings:
+        print(f"warning: {w.render()}", file=sys.stderr)
 
     from .catalog import CatalogError
     from .governance import PolicyError
@@ -1414,6 +1476,8 @@ def _transport_mode(config) -> list[str]:
         if mcp.concurrent_reads == 1
         else f"up to {mcp.concurrent_reads} reads at a time · changes run one at a time"
     )
+    beside = ["/healthz", "/readyz", *(["/metrics"] if mcp.metrics else [])]
+    lines.append(f"also answering {', '.join(beside)} · no token needed, and no data in them")
     if not mcp.is_loopback:
         lines.append(
             f"bound to {mcp.host} · reachable by whoever can reach the port, not only by whoever "
@@ -1829,6 +1893,19 @@ def main(argv: list[str] | None = None) -> int:
         help="keep running, and embed what changed every SECONDS seconds",
     )
     e.set_defaults(func=cmd_embed)
+
+    c = sub.add_parser("compact", help="merge the small files that edits leave behind")
+    c.add_argument("path", nargs="?", default="ontology", help="path to the ontology dir")
+    c.add_argument(
+        "--expire",
+        type=_age,
+        default=None,
+        metavar="AGE",
+        help="also drop table snapshots older than AGE, such as 30d or 12h (default: keep them all)",
+    )
+    c.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
+    c.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
+    c.set_defaults(func=cmd_compact)
 
     s = sub.add_parser("serve", help="serve the ontology as MCP tools over stdio")
     s.add_argument("path", nargs="?", default="ontology", help="path to the ontology dir")
