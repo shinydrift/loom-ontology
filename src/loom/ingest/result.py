@@ -50,6 +50,7 @@ __all__ = [
     "TYPE_ERROR",
     "UNMAPPED_COLUMN",
     "WRITE_FAILED",
+    "WRITE_UNKNOWN",
     "Failure",
     "IngestResult",
 ]
@@ -201,6 +202,12 @@ the answer is to run it again."""
 
 WRITE_FAILED = "write_failed"
 """The write itself failed after every check had passed."""
+
+WRITE_UNKNOWN = "write_unknown"
+"""The catalog never confirmed the load, and the table's history did not settle it.
+
+`action.result.WRITE_UNKNOWN` at batch scale. Look for the load id among the table's snapshots before
+running it again: an `append` that did land would be doubled."""
 
 LOG_FAILED = "log_failed"
 """The load happened; recording it in `_loom_meta.loads` did not.

@@ -13,9 +13,11 @@ from __future__ import annotations
 import itertools
 import re
 import threading
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +32,21 @@ from .base import (
     ScanTooLarge,
     SchemaEdit,
     TableSchema,
+    UnknownOutcomeError,
+    Upkeep,
     vector_table,
 )
 
 _DECIMAL = re.compile(r"^decimal\((\d+),\s*(\d+)\)$")
+
+_SETTLE_WAITS = (0.0, 0.5, 1.5)
+"""Seconds before each look at a table whose commit went unanswered. See `_settle`."""
+
+_SMALL_FILE = 16 * 1024 * 1024
+_MERGED_FILE = 64 * 1024 * 1024
+"""A merge stops taking files here. Above `_SMALL_FILE`, so a merged file is not merged again."""
+_WORTH_MERGING = 5
+_MERGE_ATTEMPTS = 5
 
 _MAIN = "main"
 """The branch every Loom write targets. Loom has no branch or tag vocabulary — `scan` reads the
@@ -143,10 +156,10 @@ def _read_within(scan: Any, max_bytes: int, table: str) -> Any:
 class PyIcebergCatalog:
     """Adapts a constructed pyiceberg catalog to every port in `base.py`.
 
-    One class implements all eight because pyiceberg can do all eight; that is not the same as the
+    One class implements all nine because pyiceberg can do all nine; that is not the same as the
     ports being one port. What each *caller* is handed is decided by which of `writer_for` /
     `row_writer_for` / `bulk_writer_for` / `edit_log_writer_for` / `load_log_writer_for` /
-    `sequence_log_writer_for` / `vector_writer_for` it asked, and the type it holds is what bounds
+    `sequence_log_writer_for` / `vector_writer_for` / `upkeep_writer_for` it asked, and the type it holds is what bounds
     what it can do."""
 
     name: str
@@ -371,7 +384,7 @@ class PyIcebergCatalog:
         expect_snapshot_id: int | None,
         commit_properties: Mapping[str, str],
     ) -> None:
-        with self._guarded(table, expect_snapshot_id, "insert into") as (tbl, txn):
+        with self._guarded(table, expect_snapshot_id, "insert into", commit_properties) as (tbl, txn):
             txn.append(self._batch(tbl, [row]), snapshot_properties=dict(commit_properties))
 
     def replace_row(
@@ -384,7 +397,7 @@ class PyIcebergCatalog:
         expect_snapshot_id: int | None,
         commit_properties: Mapping[str, str],
     ) -> None:
-        with self._guarded(table, expect_snapshot_id, "replace a row in") as (tbl, txn):
+        with self._guarded(table, expect_snapshot_id, "replace a row in", commit_properties) as (tbl, txn):
             # `overwrite` inside a transaction *is* the equality-delete plus append: pyiceberg
             # drops or rewrites the files matching the filter and adds the new row, and the whole
             # thing lands as one Iceberg commit. A reader sees the old row or the new one — never
@@ -404,14 +417,16 @@ class PyIcebergCatalog:
         expect_snapshot_id: int | None,
         commit_properties: Mapping[str, str],
     ) -> None:
-        with self._guarded(table, expect_snapshot_id, "delete a row from") as (_tbl, txn):
+        with self._guarded(table, expect_snapshot_id, "delete a row from", commit_properties) as (_tbl, txn):
             txn.delete(
                 delete_filter=self._key_filter(key_column, key_value),
                 snapshot_properties=dict(commit_properties),
             )
 
     @contextmanager
-    def _guarded(self, table: str, expect_snapshot_id: int | None, doing: str):
+    def _guarded(
+        self, table: str, expect_snapshot_id: int | None, doing: str, stamp: Mapping[str, str] = {}
+    ):
         """One row write, as one Iceberg commit that asserts the snapshot its caller read.
 
         The assertion is a `TableRequirement` on the transaction, not a comparison in this process,
@@ -446,20 +461,117 @@ class PyIcebergCatalog:
                 f"asked to assert a snapshot on a transaction, so the write would commit without a "
                 f"concurrency check"
             )
+        self._never_reassert(tbl, txn)
         try:
             txn._stage((), (AssertRefSnapshotId(ref=_MAIN, snapshot_id=expect_snapshot_id),))
             yield tbl, txn
             self._still_asserted(txn, table, expect_snapshot_id)
-            txn.commit_transaction()
-        except CommitFailedException as e:
-            # Every requirement on this transaction is about the table having moved — ours, and the
-            # table-uuid one `commit_transaction` adds, which fails when the table was replaced
-            # wholesale. The metastore's own "updated by another process" arrives here too.
+        except CommitFailedException as e:  # the table had moved before anything was sent
             raise self._conflict(table, expect_snapshot_id, e) from e
         except CatalogError:
             raise
         except Exception as e:
             raise CatalogError(f"could not {doing} '{table}' in catalog '{self.name}': {e}") from e
+        try:
+            txn.commit_transaction()
+        except Exception as e:
+            self._settle(table, expect_snapshot_id, stamp, doing, e, asserted=True)
+
+    @staticmethod
+    def _never_reassert(tbl: Any, txn: Any) -> None:
+        """Stop pyiceberg answering a refused commit by asserting something else.
+
+        From 0.12 it retries one itself, and on the way throws away every `AssertRefSnapshotId` and
+        asserts whatever the table is at *now*. For a write that follows a read, that is the lost
+        update `_guarded` exists to refuse: two creates of one key would both land. The retry that is
+        safe reads the row again, and it is `ActionRuntime.run`'s.
+
+        The step that re-asserts is replaced rather than the retry turned off, because by then the
+        table has been read again, and that is the moment to notice a commit that did land. Ending on
+        `CommitFailedException` makes pyiceberg delete the files it wrote, which would then be files
+        the table is using; any other exception leaves them, and `_settle` finds the commit.
+
+        The properties are changed on this copy of the metadata only and are never sent anywhere."""
+        from pyiceberg.exceptions import CommitFailedException, CommitStateUnknownException
+        from pyiceberg.table.update import AddSnapshotUpdate
+
+        def refuse() -> None:
+            ours = [u.snapshot.snapshot_id for u in txn._updates if isinstance(u, AddSnapshotUpdate)]
+            if any(tbl.metadata.snapshot_by_id(i) is not None for i in ours):
+                raise CommitStateUnknownException("refused, and yet the table holds it")
+            raise CommitFailedException("the table moved, and this write is only valid against what was read")
+
+        txn._rebuild_snapshot_updates = refuse
+        tbl.metadata.properties.update(
+            {"commit.retry.num-retries": "1", "commit.retry.min-wait-ms": "0", "commit.retry.total-timeout-ms": "60000"}
+        )
+
+    def _settle(
+        self,
+        table: str,
+        base: int | None,
+        stamp: Mapping[str, str],
+        doing: str,
+        cause: Exception,
+        *,
+        asserted: bool,
+    ) -> None:
+        """A commit raised. Return if it landed anyway; otherwise raise what is actually known.
+
+        An error from a commit is not an answer. A gateway can time out after the catalog has swapped
+        the metadata, and a lost reply that something in between sends again comes back as a refusal
+        of a write that is already there. The table's history does answer: `stamp` went into the
+        commit's own snapshot, so a snapshot newer than `base` carrying it is this write.
+
+        `asserted` says the commit required the table to be at `base`. Then a table that has moved on
+        without the stamp settles it the other way, because that commit can no longer land."""
+        from pyiceberg import exceptions as ice
+
+        failed = f"could not {doing} '{table}' in catalog '{self.name}': {cause}"
+        refused = isinstance(cause, ice.CommitFailedException)
+        rejected = (
+            ice.BadRequestError, ice.UnauthorizedError, ice.ForbiddenError,
+            ice.NoSuchTableError, ice.ValidationException,
+        )
+        if isinstance(cause, rejected):
+            raise CatalogError(failed) from cause
+        if stamp:
+            # A refusal is looked up once. Anything else may still be on its way, so it gets a moment.
+            for wait in (0.0,) if refused else _SETTLE_WAITS:
+                time.sleep(wait)
+                try:
+                    tbl = self._load(table)
+                except CatalogError:
+                    continue
+                if self._carries(tbl, base, stamp):
+                    return
+                head = tbl.current_snapshot()
+                if asserted and (head.snapshot_id if head else None) != base:
+                    raise self._conflict(table, base, cause) from cause
+        if refused:
+            # Every requirement on this transaction is about the table having moved — ours, and the
+            # table-uuid one `commit_transaction` adds, which fails when the table was replaced
+            # wholesale. The metastore's own "updated by another process" arrives here too.
+            raise (self._conflict(table, base, cause) if asserted else CatalogError(failed)) from cause
+        if not stamp:
+            raise CatalogError(failed) from cause
+        raise UnknownOutcomeError(
+            f"'{table}' in catalog '{self.name}' did not confirm the write, so it may or may not have "
+            f"happened: {cause}"
+        ) from cause
+
+    @staticmethod
+    def _carries(tbl: Any, base: int | None, stamp: Mapping[str, str]) -> bool:
+        """Whether a snapshot after `base` holds `stamp`. Stops at `base` because a stamp may repeat:
+        a file loaded twice has one load id."""
+        snapshot = tbl.current_snapshot()
+        while snapshot is not None and snapshot.snapshot_id != base:
+            summary = snapshot.summary.additional_properties if snapshot.summary else {}
+            if all(summary.get(k) == v for k, v in stamp.items()):
+                return True
+            parent = snapshot.parent_snapshot_id
+            snapshot = tbl.snapshot_by_id(parent) if parent is not None else None
+        return False
 
     @staticmethod
     def _still_asserted(txn: Any, table: str, expected: int | None) -> None:
@@ -516,11 +628,21 @@ class PyIcebergCatalog:
             return
         tbl = self._load(table)
         try:
-            tbl.append(self._batch(tbl, rows), snapshot_properties=dict(commit_properties))
+            batch = self._batch(tbl, rows)
+            txn = tbl.transaction()
+            txn.append(batch, snapshot_properties=dict(commit_properties))
         except Exception as e:
             raise CatalogError(
                 f"could not append {len(rows)} row(s) to '{table}' in catalog '{self.name}': {e}"
             ) from e
+        opened = tbl.current_snapshot()
+        try:
+            txn.commit_transaction()
+        except Exception as e:
+            self._settle(
+                table, opened.snapshot_id if opened else None, commit_properties,
+                f"append {len(rows)} row(s) to", e, asserted=False,
+            )
 
     def merge_batch(
         self,
@@ -539,7 +661,7 @@ class PyIcebergCatalog:
         one — never a mixture, and never a key twice."""
         if not rows:
             return
-        with self._guarded(table, expect_snapshot_id, "merge rows into") as (tbl, txn):
+        with self._guarded(table, expect_snapshot_id, "merge rows into", commit_properties) as (tbl, txn):
             txn.overwrite(
                 self._batch(tbl, rows),
                 overwrite_filter=self._keys_filter(key_column, [r.get(key_column) for r in rows]),
@@ -562,7 +684,7 @@ class PyIcebergCatalog:
         this table empty"."""
         from pyiceberg.expressions import AlwaysTrue
 
-        with self._guarded(table, expect_snapshot_id, "replace the contents of") as (tbl, txn):
+        with self._guarded(table, expect_snapshot_id, "replace the contents of", commit_properties) as (tbl, txn):
             if rows:
                 txn.overwrite(
                     self._batch(tbl, rows),
@@ -708,6 +830,129 @@ class PyIcebergCatalog:
                 f"could not delete {len(keys)} vector(s) from '{table}' in catalog "
                 f"'{self.name}': {e}"
             ) from e
+
+    # --- UpkeepWriter --------------------------------------------------------------------
+
+    def upkeep(
+        self, table: str, *, before: datetime | None, recorded: Mapping[str, Collection[str]]
+    ) -> Upkeep:
+        tbl = self._load(table)
+        try:
+            files = [task.file for task in tbl.scan().plan_files()]
+            groups = self._small_groups(tbl)
+        except Exception as e:
+            raise CatalogError(f"could not look at the files of '{table}' in catalog '{self.name}': {e}") from e
+        old, kept = self._expirable(tbl, before, recorded) if before else ([], 0)
+        return Upkeep(
+            files=len(files),
+            small_files=sum(len(g) for g in groups),
+            snapshots=len(tbl.metadata.snapshots),
+            expirable=len(old),
+            kept=kept,
+        )
+
+    def merge_small_files(self, table: str, *, commit_properties: Mapping[str, str]) -> int:
+        """One commit per group, each asserting the snapshot its files were listed from.
+
+        The rows are read back out of the files and written unchanged, so the one way this could do
+        harm is a rival changing a row in between. That commit loses, and the group is planned again
+        against the table as the rival left it."""
+        gone = lost = stubborn = 0
+        while True:
+            tbl = self._load(table)
+            groups = self._small_groups(tbl)[stubborn:]
+            if not groups:
+                return gone
+            head = tbl.current_snapshot().snapshot_id
+            try:
+                fewer = self._merge_group(table, head, groups[0], commit_properties)
+                gone += fewer
+                lost = 0
+                stubborn += not fewer
+            except ConcurrencyError:
+                lost += 1
+                if lost == _MERGE_ATTEMPTS:
+                    raise
+
+    def _merge_group(
+        self, table: str, head: int, tasks: list[Any], commit_properties: Mapping[str, str]
+    ) -> int:
+        from pyiceberg.expressions import AlwaysTrue
+        from pyiceberg.io.pyarrow import ArrowScan, _dataframe_to_data_files
+
+        with self._guarded(table, head, "merge the files of", commit_properties) as (tbl, txn):
+            meta = tbl.metadata
+            rows = ArrowScan(meta, tbl.io, tbl.schema(), AlwaysTrue()).to_table(tasks)
+            expected = sum(t.file.record_count for t in tasks)
+            if rows.num_rows != expected:
+                raise CatalogError(
+                    f"refusing to merge files of '{table}': they should hold {expected} row(s) and "
+                    f"{rows.num_rows} were read"
+                )
+            merged = list(_dataframe_to_data_files(table_metadata=meta, df=rows, io=tbl.io))
+            if len(merged) >= len(tasks):
+                return 0  # the table asks for files this small, so there is nothing to gain
+            with txn.update_snapshot(snapshot_properties=dict(commit_properties)).overwrite() as update:
+                for task in tasks:
+                    update.delete_data_file(task.file)
+                for file in merged:
+                    update.append_data_file(file)
+        return len(tasks) - len(merged)
+
+    @staticmethod
+    def _small_groups(tbl: Any) -> list[list[Any]]:
+        """Small data files, by partition, in lots that fit in memory and are worth a commit.
+
+        A file with delete files beside it is left to the engine that wrote them."""
+        partitions: dict[tuple[int, str], list[Any]] = {}
+        for task in tbl.scan().plan_files():
+            if task.file.file_size_in_bytes < _SMALL_FILE and not task.delete_files:
+                partitions.setdefault((task.file.spec_id, repr(task.file.partition)), []).append(task)
+        groups = []
+        for tasks in partitions.values():
+            group: list[Any] = []
+            size = 0
+            for task in tasks:
+                if size >= _MERGED_FILE:
+                    groups.append(group)
+                    group, size = [], 0
+                group.append(task)
+                size += task.file.file_size_in_bytes
+            groups.append(group)
+        return [g for g in groups if len(g) >= _WORTH_MERGING]
+
+    def expire_snapshots(
+        self, table: str, *, before: datetime, recorded: Mapping[str, Collection[str]]
+    ) -> int:
+        tbl = self._load(table)
+        old, _ = self._expirable(tbl, before, recorded)
+        if not old:
+            return 0
+        try:
+            tbl.maintenance.expire_snapshots().by_ids(old).commit()
+        except Exception as e:
+            raise CatalogError(
+                f"could not expire snapshots of '{table}' in catalog '{self.name}': {e}"
+            ) from e
+        return len(old)
+
+    @staticmethod
+    def _expirable(
+        tbl: Any, before: datetime, recorded: Mapping[str, Collection[str]]
+    ) -> tuple[list[int], int]:
+        """The ids to drop, and how many old snapshots are staying for the record they hold."""
+        heads = {ref.snapshot_id for ref in tbl.metadata.refs.values()}
+        cutoff = before.timestamp() * 1000
+        old, kept = [], 0
+        for snapshot in tbl.metadata.snapshots:
+            if snapshot.timestamp_ms >= cutoff or snapshot.snapshot_id in heads:
+                continue
+            stamps = snapshot.summary.additional_properties if snapshot.summary else {}
+            if any(key in stamps and stamps[key] not in ids for key, ids in recorded.items()):
+                kept += 1
+            else:
+                old.append(snapshot.snapshot_id)
+        return old, kept
 
     # --- shared by both log ports --------------------------------------------------------
 
