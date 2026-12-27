@@ -97,6 +97,10 @@ class ConcurrencyError(CatalogError):
         self.found = found
 
 
+class ScanTooLarge(CatalogError):
+    """A read was stopped because its rows would not fit in what the deployment allows one read."""
+
+
 class UnknownOutcomeError(CatalogError):
     """A commit was sent and nobody can say whether it landed.
 
@@ -143,8 +147,12 @@ class Catalog(Protocol):
         columns: Sequence[str] | None = None,
         predicates: Sequence[tuple[str, Any]] = (),
         limit: int | None = None,
+        max_bytes: int | None = None,
     ) -> Any:
         """Materialize rows as a pyarrow.Table.
+
+        `max_bytes` is not a hint: past it, raise `ScanTooLarge` rather than go on filling memory. It
+        is passed only where a deployment sets `engine.options.max_scan`.
 
         `columns` prunes projection and `predicates` is a conjunction of `(column, value)`
         equality pairs — both are pushdown *hints*: an implementation may ignore them, so callers
