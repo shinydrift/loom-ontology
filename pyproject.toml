@@ -1,11 +1,14 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "loom-ontology"
-version = "0.0.1"
+version = "0.1.0"
 description = "Declarative ontology framework over Apache Iceberg, wired to agents via MCP"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 # The spec module — loading and validating an ontology — stays dependency-free on purpose.
 # Everything that touches storage, compute, or a transport is an extra.
@@ -19,12 +22,12 @@ dev = ["pytest>=8", "ruff>=0.6"]
 iceberg = ["pyiceberg[sql-sqlite]>=0.11,<0.13", "pyarrow>=15"]
 # Query layer. pytz is not optional in practice — DuckDB needs it to convert a `timestamptz`
 # column back to a Python datetime, which any spec with a `timestamp` property will hit.
-duckdb = ["duckdb>=1.0", "pytz"]
+duckdb = ["duckdb>=1.0,<3", "pytz"]
 # Agent layer. The 2.x lowlevel Server API (on_list_tools/on_call_tool) is what mcp/server.py uses.
 # Deliberately still one extra for both transports: starlette and uvicorn, which `serve_http` needs,
 # are hard dependencies of `mcp` itself, so serving over HTTP asks nothing more of a deployment than
 # serving over stdio already did.
-mcp = ["mcp>=2.0"]
+mcp = ["mcp>=2.0,<3"]
 # Attestation. Declared explicitly even though `mcp` happens to pull PyJWT in today: a transitive
 # dependency is one an upstream may drop in a patch release, and this is the one that decides
 # whether a caller can be named. `[crypto]` is not optional either — without it PyJWT can verify
@@ -38,6 +41,10 @@ auth = ["pyjwt[crypto]>=2.9"]
 # in a patch release — and this extra must stand up without the `mcp` extra installed at all.
 embed = ["fastembed>=0.4", "httpx2>=2"]
 all = ["loom-ontology[iceberg,duckdb,mcp,auth,embed]"]
+
+[project.urls]
+Repository = "https://github.com/shinydrift/loom-ontology"
+Changelog = "https://github.com/shinydrift/loom-ontology/blob/main/CHANGELOG.md"
 
 [project.scripts]
 loom = "loom.cli:main"

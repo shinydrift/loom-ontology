@@ -21,7 +21,7 @@ jobs:
       # The extras are installed deliberately: the end-to-end test skips itself without them, so a
       # green run that omitted them would cover far less than it appears to.
       - name: Install
-        run: pip install -e ".[dev,iceberg,duckdb,mcp]"
+        run: pip install -c constraints.txt -e ".[dev,iceberg,duckdb,mcp]"
       - name: Lint
         run: ruff check src tests examples evals
       - name: Test
@@ -38,7 +38,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install -e ".[dev,iceberg,duckdb,mcp]"
+        run: pip install -c constraints.txt -e ".[dev,iceberg,duckdb,mcp]"
       # Runs the documented quickstart exactly as a reader would: seed a local Iceberg warehouse,
       # check the spec against its real metadata, then read through the resolver and DuckDB. If the
       # README's commands stop working, this job fails.
