@@ -141,7 +141,7 @@ are still there and the fix is out of band.
 cause is an exception. A run comes back with a status (`applied` · `previewed` · `refused` ·
 `failed`) and a list of failures, each carrying a code from a closed set — `missing_parameter`,
 `unknown_parameter`, `type_error`, `validation_failed`, `expression_error`, `object_not_found`,
-`object_exists`, `not_permitted`, `ambiguous_key`, `write_failed`, `conflict`, `log_failed`. A failed rule carries the spec's own
+`object_exists`, `not_permitted`, `ambiguous_key`, `write_failed`, `write_unknown`, `conflict`, `log_failed`. A failed rule carries the spec's own
 `message`, verbatim. Every rule is evaluated rather than stopping at the first failure, for the
 same reason `loom validate` reports every problem at once.
 
@@ -233,7 +233,7 @@ by nobody, and unreproducible, because the row it was refused against has alread
 value outside a declared enum — never resolved a key, so its record would carry none and answer no
 audit question. That is a *request* log and belongs at the serve boundary. Previews are never
 recorded: a preview writes nothing, and `loom run` previews before every real run. A `failed` write
-**is** recorded; it is the one status where nobody knows whether the row changed.
+**is** recorded; with `write_unknown` beside it, nobody knows whether the row changed.
 
 *The record holds declared properties only* — the same projection `before` and `after` use, and the
 same rule, extended to a new reader rather than excepted for one. The physical row was the
@@ -283,7 +283,11 @@ them. What survives that is the row write's **snapshot summary**, which carries 
 `loom.action` and `loom.actor` inside the very commit that changed the data — the only attribution
 here that cannot be separated from the edit. A lost log row is therefore a stamped snapshot with no
 matching record: a gap a reader can find, rather than silence. It is also what makes `failed`
-answerable — if a snapshot carries the id, the write landed. The guarantee is asymmetric and worth
+answerable — if a snapshot carries the id, the write landed. The runtime asks that question itself
+when a commit raises: a timeout or a dropped connection says nothing about whether the catalog had
+already swapped the metadata. Finding the id makes the run `applied`; a table that moved on without it
+makes it a `conflict`; and only when the history cannot settle it does the run come back `failed` with
+`write_unknown`, which is not retryable, because the change may already be there. The guarantee is asymmetric and worth
 stating: a lost record of a *refusal* is not detectable, because a refusal leaves nothing to stamp.
 A failed append never fails the action, which has already committed; it comes back as a
 non-retryable `log_failed` beside the real status.

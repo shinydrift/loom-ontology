@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..action import ActionError, ActionRuntime
+from ..catalog.base import ScanTooLarge
 from ..config import DEFAULT_CONCURRENT_READS, LoomConfig, McpConfig
 from ..embed.match import Matcher
 from ..embed.provider import EmbeddingError
@@ -109,7 +110,7 @@ class LoomMCPServer:
             return refusal, True
         try:
             result = tool.handler(arguments or {})
-        except (ResolverError, ActionError, EmbeddingError) as e:
+        except (ResolverError, ActionError, EmbeddingError, ScanTooLarge) as e:
             # Every refusal Loom *authored* reaches a caller as the sentence it was written as.
             # `EmbeddingError` was not on this list and could reach it — a `match_` call on a
             # deployment without the `embed` extra came back `EmbeddingError: 'provider: local'

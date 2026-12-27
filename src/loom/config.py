@@ -12,6 +12,7 @@ reports spec and config problems in a single pass.
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,6 +76,9 @@ _SEQUENCE_KEYS = {"name", "loads"}
 _CATALOG_KEYS = {"type", "uri", "warehouse", "auth", "properties"}
 _ENGINE_KEYS = {"type", "options"}
 _MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads", "request_log", "metrics"}
+_ENGINE_SIZES = {"max_scan", "memory_limit", "max_temp_directory_size"}
+_ENGINE_OPTIONS = _ENGINE_SIZES | {"threads", "temp_directory"}
+_SIZE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT])(i?)B$", re.IGNORECASE)
 _AUTH_KEYS = {"issuer", "audience", "jwks_uri", "clock_skew", "claims"}
 _EMBEDDING_KEYS = {"provider", "model"}
 """No `dims`. It is a property of the model, so declaring it beside the model name is a chance to
@@ -572,7 +576,32 @@ def _parse_engine(raw: object, loc: SourceLoc, diag: Diagnostics) -> EngineConfi
     if not isinstance(options, dict):
         diag.error("'engine.options' must be a mapping", loc)
         options = {}
-    return EngineConfig(type=str(etype), options=options)
+    return _checked_engine(str(etype), options, loc, diag)
+
+
+def parse_size(raw: object) -> int:
+    """`512MB` or `2GiB` as bytes. The unit is required: a bare number could mean either."""
+    match = _SIZE.match(raw.strip()) if isinstance(raw, str) else None
+    if match is None or not float(match[1]):
+        raise ValueError(f"{raw!r} is not a size — write it like 512MB or 2GiB")
+    return int(float(match[1]) * (1024 if match[3] else 1000) ** (1 + "KMGT".index(match[2].upper())))
+
+
+def _checked_engine(etype: str, options: dict, loc: SourceLoc, diag: Diagnostics) -> EngineConfig:
+    """Options are a closed set. These were once read and ignored, so a limit that will not be applied
+    has to be an error rather than a line in a file that looks like protection."""
+    check_keys(options, _ENGINE_OPTIONS, loc, diag, "engine.options")
+    for name in sorted(_ENGINE_SIZES & options.keys()):
+        try:
+            parse_size(options[name])
+        except ValueError as e:
+            diag.error(f"'engine.options.{name}': {e}", loc)
+    threads = options.get("threads", 1)
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        diag.error(f"'engine.options.threads' must be a positive integer, got {threads!r}", loc)
+    if not isinstance(options.get("temp_directory", ""), str):
+        diag.error("'engine.options.temp_directory' must be a path", loc)
+    return EngineConfig(type=etype, options=options)
 
 
 def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:

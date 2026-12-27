@@ -14,7 +14,9 @@ dependencies = ["pyyaml>=6"]
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
 # Catalog layer: pyiceberg plus the SQLite metastore driver, so a local warehouse needs no services.
-iceberg = ["pyiceberg[sql-sqlite]>=0.9", "pyarrow>=15"]
+# 0.11 is the first with every call the catalog layer makes. Capped because a row write leans on how pyiceberg keeps, and retries, a commit's assertions
+# (`_guarded` in catalog/pyiceberg_catalog.py). Raise it with tests/test_commit_outcome.py passing.
+iceberg = ["pyiceberg[sql-sqlite]>=0.11,<0.13", "pyarrow>=15"]
 # Query layer. pytz is not optional in practice — DuckDB needs it to convert a `timestamptz`
 # column back to a Python datetime, which any spec with a `timestamp` property will hit.
 duckdb = ["duckdb>=1.0", "pytz"]

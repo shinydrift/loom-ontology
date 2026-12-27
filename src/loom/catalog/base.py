@@ -63,8 +63,9 @@ catalog, against a backend that doesn't implement what was asked for.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -94,6 +95,21 @@ class ConcurrencyError(CatalogError):
         self.table = table
         self.expected = expected
         self.found = found
+
+
+class ScanTooLarge(CatalogError):
+    """A read was stopped because its rows would not fit in what the deployment allows one read."""
+
+
+class UnknownOutcomeError(CatalogError):
+    """A commit was sent and nobody can say whether it landed.
+
+    A gateway that times out, or a connection that drops, does so whether or not the catalog had
+    already swapped the table's metadata. Raised only once the table's own history has been read for
+    the commit's stamp and has not settled it, so it is the end of looking rather than the start.
+
+    A subclass for `ConcurrencyError`'s reason: a caller that knows only `CatalogError` still catches
+    it. One that knows this must not say the write did not happen."""
 
 
 @dataclass(frozen=True)
@@ -131,8 +147,12 @@ class Catalog(Protocol):
         columns: Sequence[str] | None = None,
         predicates: Sequence[tuple[str, Any]] = (),
         limit: int | None = None,
+        max_bytes: int | None = None,
     ) -> Any:
         """Materialize rows as a pyarrow.Table.
+
+        `max_bytes` is not a hint: past it, raise `ScanTooLarge` rather than go on filling memory. It
+        is passed only where a deployment sets `engine.options.max_scan`.
 
         `columns` prunes projection and `predicates` is a conjunction of `(column, value)`
         equality pairs — both are pushdown *hints*: an implementation may ignore them, so callers
@@ -737,6 +757,46 @@ class VectorWriter(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Upkeep:
+    """What there is to tidy in one table, and what tidying it did."""
+
+    files: int
+    small_files: int
+    """Data files worth merging: enough small ones side by side in one partition."""
+    snapshots: int
+    expirable: int = 0
+    kept: int = 0
+    """Old snapshots left alone because they hold the only record of a write Loom made."""
+
+
+@runtime_checkable
+class UpkeepWriter(Protocol):
+    """Make a table quick again without changing what it says. `loom compact` asks.
+
+    Neither verb can change a row, and both take a table because the tables an ontology is backed by
+    slow down exactly as Loom's own do. `recorded` is, per property a commit was stamped with, the ids
+    the matching log holds: a snapshot stamped with an id that is not there is never dropped."""
+
+    name: str
+
+    def upkeep(
+        self, table: str, *, before: datetime | None, recorded: Mapping[str, Collection[str]]
+    ) -> Upkeep:
+        """What the two verbs below would do. Writes nothing."""
+        ...
+
+    def merge_small_files(self, table: str, *, commit_properties: Mapping[str, str]) -> int:
+        """Rewrite small data files as fewer larger ones. Returns how many files went away."""
+        ...
+
+    def expire_snapshots(
+        self, table: str, *, before: datetime, recorded: Mapping[str, Collection[str]]
+    ) -> int:
+        """Drop snapshots older than `before` from the table's history. Returns how many."""
+        ...
+
+
 def writer_for(catalog: Catalog) -> CatalogWriter:
     """Exchange a read handle for one that can change a table's shape. `loom apply` asks."""
     return _port_for(catalog, CatalogWriter, "schema writes", "'loom apply' to execute against")
@@ -794,6 +854,11 @@ def vector_writer_for(catalog: Catalog) -> VectorWriter:
     return _port_for(
         catalog, VectorWriter, "vector sidecar writes", "'loom embed' to reconcile vectors in"
     )
+
+
+def upkeep_writer_for(catalog: Catalog) -> UpkeepWriter:
+    """Exchange a read handle for one that can tidy a table's files and history."""
+    return _port_for(catalog, UpkeepWriter, "table upkeep", "'loom compact' to tidy")
 
 
 def _port_for(catalog: Catalog, port: type, plane: str, purpose: str):

@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...config import parse_size
 from ...passages.words import K1, B
 from ..engine import Capabilities, CompiledQuery, EngineError, ScanRequest
 from ..ir import (
@@ -658,6 +659,8 @@ class DuckDBEngine:
 
         The scans happen first and need no connection, since most of a read's time is spent there."""
         tables = []
+        room = self.options.get("max_scan")
+        room = parse_size(room) if room is not None else None
         for scan in compiled.scans:
             catalog = self.catalogs.get(scan.catalog)
             if catalog is None:
@@ -667,7 +670,11 @@ class DuckDBEngine:
                 columns=list(scan.columns) or None,
                 predicates=scan.predicates,
                 limit=scan.limit,
+                # Only when it is set, so a catalog that has never heard of it still works.
+                **({} if room is None else {"max_bytes": room}),
             )
+            if room is not None:
+                room = max(room - arrow.nbytes, 0)  # one allowance for the read, not one per table
             tables.append((scan.alias, arrow))
         con = self._cursor()
         try:
@@ -693,7 +700,11 @@ class DuckDBEngine:
                         "the duckdb engine needs duckdb — install the extra: "
                         "pip install 'loom-ontology[duckdb]'"
                     ) from e
-                self._con = duckdb.connect()
+                settings = {k: v for k, v in self.options.items() if k != "max_scan"}
+                try:
+                    self._con = duckdb.connect(config=settings)
+                except duckdb.Error as e:
+                    raise EngineError(f"duckdb did not accept engine.options {settings}: {e}") from e
             return self._con.cursor()
 
     def close(self) -> None:
