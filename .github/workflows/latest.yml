@@ -1,0 +1,23 @@
+name: Newest dependencies
+
+# CI installs the versions in constraints.txt, so it cannot notice a new release of something Loom
+# depends on breaking it. This does, once a week, without holding up anybody's pull request.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev,iceberg,duckdb,mcp]"
+      - run: pip list
+      - run: pytest -q

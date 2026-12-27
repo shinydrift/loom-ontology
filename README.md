@@ -145,6 +145,17 @@ Each of those sentences was a decision with an argument behind it, and the argum
 | Drafting a spec from a file | ✅ `loom infer` — parquet, writes nothing, does not validate |
 | Ordered loads | ✅ `sequences:` + `loom sequence` — stops at the first refusal, `_loom_meta.sequences` |
 
+## Installing a release
+
+```bash
+V=v0.1.0
+pip install "loom-ontology[iceberg,duckdb,mcp] @ git+https://github.com/shinydrift/loom-ontology@$V" \
+  -c "https://raw.githubusercontent.com/shinydrift/loom-ontology/$V/constraints.txt"
+```
+
+`constraints.txt` holds the exact versions that release was tested with. Leave `-c` out to let pip
+choose. [`CHANGELOG.md`](CHANGELOG.md) says what changed, and what to look at before upgrading.
+
 ## Quickstart
 
 ```bash

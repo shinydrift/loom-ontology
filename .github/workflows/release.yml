@@ -1,0 +1,39 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 publishes a GitHub release. See docs/releasing.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The tag, the version and the changelog agree, and the commit is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          python .github/release_notes.py "$GITHUB_REF_NAME" > notes.md
+      - name: Install
+        run: pip install -c constraints.txt -e ".[dev,iceberg,duckdb,mcp]" build
+      - name: Test
+        run: pytest -q
+      - name: Build
+        run: python -m build
+      - name: The wheel works on its own
+        run: |
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install -c constraints.txt "$(ls dist/*.whl)[iceberg,duckdb,mcp]"
+          cd /tmp && /tmp/clean/bin/loom validate "$GITHUB_WORKSPACE/tests/fixtures/valid"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* constraints.txt --title "$GITHUB_REF_NAME" --notes-file notes.md
