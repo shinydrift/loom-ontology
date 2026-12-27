@@ -13,9 +13,10 @@ from __future__ import annotations
 import itertools
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from .base import (
     SchemaEdit,
     TableSchema,
     UnknownOutcomeError,
+    Upkeep,
     vector_table,
 )
 
@@ -37,6 +39,12 @@ _DECIMAL = re.compile(r"^decimal\((\d+),\s*(\d+)\)$")
 
 _SETTLE_WAITS = (0.0, 0.5, 1.5)
 """Seconds before each look at a table whose commit went unanswered. See `_settle`."""
+
+_SMALL_FILE = 16 * 1024 * 1024
+_MERGED_FILE = 64 * 1024 * 1024
+"""A merge stops taking files here. Above `_SMALL_FILE`, so a merged file is not merged again."""
+_WORTH_MERGING = 5
+_MERGE_ATTEMPTS = 5
 
 _MAIN = "main"
 """The branch every Loom write targets. Loom has no branch or tag vocabulary — `scan` reads the
@@ -115,10 +123,10 @@ def _namespace_of(table: str) -> str:
 class PyIcebergCatalog:
     """Adapts a constructed pyiceberg catalog to every port in `base.py`.
 
-    One class implements all eight because pyiceberg can do all eight; that is not the same as the
+    One class implements all nine because pyiceberg can do all nine; that is not the same as the
     ports being one port. What each *caller* is handed is decided by which of `writer_for` /
     `row_writer_for` / `bulk_writer_for` / `edit_log_writer_for` / `load_log_writer_for` /
-    `sequence_log_writer_for` / `vector_writer_for` it asked, and the type it holds is what bounds
+    `sequence_log_writer_for` / `vector_writer_for` / `upkeep_writer_for` it asked, and the type it holds is what bounds
     what it can do."""
 
     name: str
@@ -785,6 +793,129 @@ class PyIcebergCatalog:
                 f"could not delete {len(keys)} vector(s) from '{table}' in catalog "
                 f"'{self.name}': {e}"
             ) from e
+
+    # --- UpkeepWriter --------------------------------------------------------------------
+
+    def upkeep(
+        self, table: str, *, before: datetime | None, recorded: Mapping[str, Collection[str]]
+    ) -> Upkeep:
+        tbl = self._load(table)
+        try:
+            files = [task.file for task in tbl.scan().plan_files()]
+            groups = self._small_groups(tbl)
+        except Exception as e:
+            raise CatalogError(f"could not look at the files of '{table}' in catalog '{self.name}': {e}") from e
+        old, kept = self._expirable(tbl, before, recorded) if before else ([], 0)
+        return Upkeep(
+            files=len(files),
+            small_files=sum(len(g) for g in groups),
+            snapshots=len(tbl.metadata.snapshots),
+            expirable=len(old),
+            kept=kept,
+        )
+
+    def merge_small_files(self, table: str, *, commit_properties: Mapping[str, str]) -> int:
+        """One commit per group, each asserting the snapshot its files were listed from.
+
+        The rows are read back out of the files and written unchanged, so the one way this could do
+        harm is a rival changing a row in between. That commit loses, and the group is planned again
+        against the table as the rival left it."""
+        gone = lost = stubborn = 0
+        while True:
+            tbl = self._load(table)
+            groups = self._small_groups(tbl)[stubborn:]
+            if not groups:
+                return gone
+            head = tbl.current_snapshot().snapshot_id
+            try:
+                fewer = self._merge_group(table, head, groups[0], commit_properties)
+                gone += fewer
+                lost = 0
+                stubborn += not fewer
+            except ConcurrencyError:
+                lost += 1
+                if lost == _MERGE_ATTEMPTS:
+                    raise
+
+    def _merge_group(
+        self, table: str, head: int, tasks: list[Any], commit_properties: Mapping[str, str]
+    ) -> int:
+        from pyiceberg.expressions import AlwaysTrue
+        from pyiceberg.io.pyarrow import ArrowScan, _dataframe_to_data_files
+
+        with self._guarded(table, head, "merge the files of", commit_properties) as (tbl, txn):
+            meta = tbl.metadata
+            rows = ArrowScan(meta, tbl.io, tbl.schema(), AlwaysTrue()).to_table(tasks)
+            expected = sum(t.file.record_count for t in tasks)
+            if rows.num_rows != expected:
+                raise CatalogError(
+                    f"refusing to merge files of '{table}': they should hold {expected} row(s) and "
+                    f"{rows.num_rows} were read"
+                )
+            merged = list(_dataframe_to_data_files(table_metadata=meta, df=rows, io=tbl.io))
+            if len(merged) >= len(tasks):
+                return 0  # the table asks for files this small, so there is nothing to gain
+            with txn.update_snapshot(snapshot_properties=dict(commit_properties)).overwrite() as update:
+                for task in tasks:
+                    update.delete_data_file(task.file)
+                for file in merged:
+                    update.append_data_file(file)
+        return len(tasks) - len(merged)
+
+    @staticmethod
+    def _small_groups(tbl: Any) -> list[list[Any]]:
+        """Small data files, by partition, in lots that fit in memory and are worth a commit.
+
+        A file with delete files beside it is left to the engine that wrote them."""
+        partitions: dict[tuple[int, str], list[Any]] = {}
+        for task in tbl.scan().plan_files():
+            if task.file.file_size_in_bytes < _SMALL_FILE and not task.delete_files:
+                partitions.setdefault((task.file.spec_id, repr(task.file.partition)), []).append(task)
+        groups = []
+        for tasks in partitions.values():
+            group: list[Any] = []
+            size = 0
+            for task in tasks:
+                if size >= _MERGED_FILE:
+                    groups.append(group)
+                    group, size = [], 0
+                group.append(task)
+                size += task.file.file_size_in_bytes
+            groups.append(group)
+        return [g for g in groups if len(g) >= _WORTH_MERGING]
+
+    def expire_snapshots(
+        self, table: str, *, before: datetime, recorded: Mapping[str, Collection[str]]
+    ) -> int:
+        tbl = self._load(table)
+        old, _ = self._expirable(tbl, before, recorded)
+        if not old:
+            return 0
+        try:
+            tbl.maintenance.expire_snapshots().by_ids(old).commit()
+        except Exception as e:
+            raise CatalogError(
+                f"could not expire snapshots of '{table}' in catalog '{self.name}': {e}"
+            ) from e
+        return len(old)
+
+    @staticmethod
+    def _expirable(
+        tbl: Any, before: datetime, recorded: Mapping[str, Collection[str]]
+    ) -> tuple[list[int], int]:
+        """The ids to drop, and how many old snapshots are staying for the record they hold."""
+        heads = {ref.snapshot_id for ref in tbl.metadata.refs.values()}
+        cutoff = before.timestamp() * 1000
+        old, kept = [], 0
+        for snapshot in tbl.metadata.snapshots:
+            if snapshot.timestamp_ms >= cutoff or snapshot.snapshot_id in heads:
+                continue
+            stamps = snapshot.summary.additional_properties if snapshot.summary else {}
+            if any(key in stamps and stamps[key] not in ids for key, ids in recorded.items()):
+                kept += 1
+            else:
+                old.append(snapshot.snapshot_id)
+        return old, kept
 
     # --- shared by both log ports --------------------------------------------------------
 

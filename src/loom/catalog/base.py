@@ -63,8 +63,9 @@ catalog, against a backend that doesn't implement what was asked for.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -748,6 +749,46 @@ class VectorWriter(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Upkeep:
+    """What there is to tidy in one table, and what tidying it did."""
+
+    files: int
+    small_files: int
+    """Data files worth merging: enough small ones side by side in one partition."""
+    snapshots: int
+    expirable: int = 0
+    kept: int = 0
+    """Old snapshots left alone because they hold the only record of a write Loom made."""
+
+
+@runtime_checkable
+class UpkeepWriter(Protocol):
+    """Make a table quick again without changing what it says. `loom compact` asks.
+
+    Neither verb can change a row, and both take a table because the tables an ontology is backed by
+    slow down exactly as Loom's own do. `recorded` is, per property a commit was stamped with, the ids
+    the matching log holds: a snapshot stamped with an id that is not there is never dropped."""
+
+    name: str
+
+    def upkeep(
+        self, table: str, *, before: datetime | None, recorded: Mapping[str, Collection[str]]
+    ) -> Upkeep:
+        """What the two verbs below would do. Writes nothing."""
+        ...
+
+    def merge_small_files(self, table: str, *, commit_properties: Mapping[str, str]) -> int:
+        """Rewrite small data files as fewer larger ones. Returns how many files went away."""
+        ...
+
+    def expire_snapshots(
+        self, table: str, *, before: datetime, recorded: Mapping[str, Collection[str]]
+    ) -> int:
+        """Drop snapshots older than `before` from the table's history. Returns how many."""
+        ...
+
+
 def writer_for(catalog: Catalog) -> CatalogWriter:
     """Exchange a read handle for one that can change a table's shape. `loom apply` asks."""
     return _port_for(catalog, CatalogWriter, "schema writes", "'loom apply' to execute against")
@@ -805,6 +846,11 @@ def vector_writer_for(catalog: Catalog) -> VectorWriter:
     return _port_for(
         catalog, VectorWriter, "vector sidecar writes", "'loom embed' to reconcile vectors in"
     )
+
+
+def upkeep_writer_for(catalog: Catalog) -> UpkeepWriter:
+    """Exchange a read handle for one that can tidy a table's files and history."""
+    return _port_for(catalog, UpkeepWriter, "table upkeep", "'loom compact' to tidy")
 
 
 def _port_for(catalog: Catalog, port: type, plane: str, purpose: str):

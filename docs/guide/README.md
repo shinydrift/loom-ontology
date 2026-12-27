@@ -11,7 +11,8 @@ builds a real local Iceberg warehouse with no services to start.
 | 4 | [Running an action](./actions.md) | `loom run` — the only thing in Loom that changes a row |
 | 5 | [Loading data in bulk](./loading-data.md) | `loom ingest` and `loom sequence` |
 | 6 | [Long documents](./documents.md) | `passages:` — finding the right part of a document, and reading on from it |
-| 7 | [An app on top of it](./dashboard.md) | The retail dashboard — the same ontology with a UI in front |
+| 7 | [Keeping tables quick](./upkeep.md) | `loom compact` — tidying up after many small edits |
+| 8 | [An app on top of it](./dashboard.md) | The retail dashboard — the same ontology with a UI in front |
 
 Two references sit beside this guide:
 
