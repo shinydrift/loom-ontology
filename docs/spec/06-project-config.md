@@ -15,7 +15,7 @@ catalogs:
     auth: { type: oauth2, ... }   # opaque to the spec; passed to the catalog client
 engine:
   type: duckdb                    # duckdb | trino | spark  (read path; §7 of the design)
-  options: {}                     # engine-specific
+  options: {}                     # limits: max_scan, memory_limit, threads · below
 mcp:
   name: loom
   transport: stdio                # stdio | http
@@ -269,6 +269,24 @@ edit-log port are two things that happen for unrelated reasons, and neither is a
 to stop working.
 
 *Retention is not here, and no key is coming for it* — see §9.2 and "Open edges".
+
+**`engine.options` is where one read's memory is bounded.** Everything is unset by default.
+
+| option | example | what it limits |
+|---|---|---|
+| `max_scan` | `512MB` | the rows **one read** may load from the lake, over every table it touches |
+| `memory_limit` | `1GB` | what DuckDB may use, shared by every read, to join, sort and rank |
+| `threads` | `2` | DuckDB's worker threads |
+| `temp_directory` | `/var/tmp/loom` | where DuckDB spills when it reaches `memory_limit` |
+| `max_temp_directory_size` | `10GB` | how much it may spill |
+
+`max_scan` is the one that matters most on a small machine. A read loads the columns it needs from
+every row its exact-value filters leave, before DuckDB sees any of them, so `memory_limit` alone does
+not bound it. A read that goes past `max_scan` is stopped with an error that says so, and other reads
+carry on. Up to `mcp.concurrent_reads` reads run at once, so allow for the two multiplied together.
+Decoding files takes some memory on top, a couple of hundred MB when they are large, so leave room.
+
+An option not in this table, or a size without a unit, is refused at load.
 
 **`engine.type` is negotiated against the ontology, not just resolved.** An adapter reports what it
 can do, and a spec implies what will be asked of it: declaring a link means a traverse joins two

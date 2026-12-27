@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import itertools
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -26,6 +27,7 @@ from .base import (
     CatalogError,
     Column,
     ConcurrencyError,
+    ScanTooLarge,
     SchemaEdit,
     TableSchema,
     vector_table,
@@ -106,6 +108,37 @@ def _namespace_of(table: str) -> str:
     return head
 
 
+def _read_within(scan: Any, max_bytes: int, table: str) -> Any:
+    """`scan.to_arrow()`, given up on as soon as the rows decoded so far pass `max_bytes`.
+
+    Counted where each file is decoded, batch by batch and across the threads doing it. Counting what
+    comes out at the end would be too late: pyiceberg decodes whole files ahead of whoever is reading."""
+    from pyiceberg.io.pyarrow import ArrowScan
+
+    lock, read = threading.Lock(), [0]
+
+    def check() -> None:
+        if read[0] > max_bytes:
+            raise ScanTooLarge(
+                f"this read was stopped: it needs more than {max_bytes / 10**6:.0f} MB of '{table}' in "
+                f"memory, the most this deployment allows one read (engine.options.max_scan). A filter "
+                f"for an exact value reads less"
+            )
+
+    class Metered(ArrowScan):
+        def _record_batches_from_scan_tasks_and_deletes(self, tasks: Any, deletes_per_file: Any) -> Any:
+            check()  # another file may already have used up the room
+            for batch in super()._record_batches_from_scan_tasks_and_deletes(tasks, deletes_per_file):
+                with lock:
+                    read[0] += batch.nbytes
+                check()
+                yield batch
+
+    return Metered(
+        scan.table_metadata, scan.io, scan.projection(), scan.row_filter, scan.case_sensitive, scan.limit
+    ).to_table(scan.plan_files())
+
+
 @dataclass
 class PyIcebergCatalog:
     """Adapts a constructed pyiceberg catalog to every port in `base.py`.
@@ -152,6 +185,7 @@ class PyIcebergCatalog:
         columns: Sequence[str] | None = None,
         predicates: Sequence[tuple[str, Any]] = (),
         limit: int | None = None,
+        max_bytes: int | None = None,
     ) -> Any:
         tbl = self._load(table)
         kwargs: dict[str, Any] = {}
@@ -165,7 +199,10 @@ class PyIcebergCatalog:
         if limit is not None:
             kwargs["limit"] = limit
         try:
-            return tbl.scan(**kwargs).to_arrow()
+            scan = tbl.scan(**kwargs)
+            return scan.to_arrow() if max_bytes is None else _read_within(scan, max_bytes, table)
+        except ScanTooLarge:
+            raise
         except Exception as e:  # pragma: no cover - depends on live storage
             raise CatalogError(f"scan of '{table}' in catalog '{self.name}' failed: {e}") from e
 
