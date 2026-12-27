@@ -74,14 +74,15 @@ _INGEST_KEYS = {"name", "objectType", "mode", "format", "columns"}
 _SEQUENCE_KEYS = {"name", "loads"}
 _CATALOG_KEYS = {"type", "uri", "warehouse", "auth", "properties"}
 _ENGINE_KEYS = {"type", "options"}
-_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads"}
+_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads", "request_log", "metrics"}
 _AUTH_KEYS = {"issuer", "audience", "jwks_uri", "clock_skew", "claims"}
 _EMBEDDING_KEYS = {"provider", "model"}
 """No `dims`. It is a property of the model, so declaring it beside the model name is a chance to
 declare it *wrong* — and the failure of a mismatch is silent rather than loud: vectors of the
 declared width get written, ranked against each other, and mean nothing. The provider is asked
 instead, and what it answers is recorded per row in the sidecar as an observed fact."""
-_ADDRESS_KEYS = ("host", "port", "path", "allowed_hosts")
+_ADDRESS_KEYS = ("host", "port", "path", "allowed_hosts", "metrics")
+_OPERATOR_PATHS = ("/healthz", "/readyz", "/metrics")
 """The keys that only mean something once the transport has an address. stdio has none, and a
 config that sets them under `transport: stdio` is refused rather than ignored — the rule
 `_check_governance` states, applied to a second set of keys that would otherwise be silently
@@ -213,6 +214,17 @@ class McpConfig:
     it stays the default. What it costs is stated where the cost is enforced: without it, a
     non-loopback bind may not write, because `actor` names a deployment and nobody checked who
     called."""
+
+    request_log: bool | None = None
+    """Whether to write a line per call to stderr, or None for on over HTTP and off over stdio.
+
+    A spawned server's stderr belongs to the client that spawned it, which may show it to a person."""
+    metrics: bool = False
+    """Whether `/metrics` is served. Off by default, because it is readable without a token."""
+
+    @property
+    def logs_requests(self) -> bool:
+        return self.transport == "http" if self.request_log is None else self.request_log
 
     @property
     def is_loopback(self) -> bool:
@@ -603,7 +615,16 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         )
         concurrent = DEFAULT_CONCURRENT_READS
 
+    switches = {}
+    for key in ("request_log", "metrics"):
+        switches[key] = raw.get(key)
+        if switches[key] is not None and not isinstance(switches[key], bool):
+            diag.error(f"'mcp.{key}' must be true or false, got {switches[key]!r}", loc)
+            switches[key] = None
+
     host, port, path, allowed_hosts = _parse_address(raw, loc, diag)
+    if path in _OPERATOR_PATHS:
+        diag.error(f"'mcp.path' is {path!r}, which is one Loom answers itself — choose another", loc)
     config = McpConfig(
         name=str(raw.get("name") or "loom"),
         transport=str(transport),
@@ -616,6 +637,8 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         concurrent_reads=concurrent,
         embedding=_parse_embedding(raw.get("embedding"), loc, diag),
         auth=_parse_auth(raw.get("auth"), loc, diag),
+        request_log=switches["request_log"],
+        metrics=bool(switches["metrics"]),
     )
     if declared:
         _check_transport_posture(config, raw, loc, diag)
@@ -863,6 +886,15 @@ def _check_transport_posture(config: McpConfig, raw: dict, loc: SourceLoc, diag:
             "declare 'mcp.auth' so every caller is attested and recorded by name, bind 127.0.0.1, "
             "or set 'writes: false'. `mcp.actor` names a deployment, not a caller, so without "
             "authentication every write here would be recorded under one name nobody checked",
+        )
+    elif not config.attests:
+        # A warning and not a refusal: a container binds 0.0.0.0 to be reached at all, and what can
+        # reach it from there is decided by a network this file cannot see.
+        diag.warn(
+            f"'mcp.host' is {config.host!r} with no 'mcp.auth', so anyone who can reach port "
+            f"{config.port} can read everything this server serves",
+            loc,
+            "declare 'mcp.auth' to require a token, or make sure the network lets in only who you mean",
         )
 
 

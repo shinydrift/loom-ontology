@@ -1172,6 +1172,9 @@ def cmd_serve(args) -> int:
         print(str(e), file=sys.stderr)
         return 1
 
+    for w in diag.warnings:
+        print(f"warning: {w.render()}", file=sys.stderr)
+
     from .catalog import CatalogError
     from .governance import PolicyError
     from .mcp.server import build_server, serve_http, serve_stdio
@@ -1414,6 +1417,8 @@ def _transport_mode(config) -> list[str]:
         if mcp.concurrent_reads == 1
         else f"up to {mcp.concurrent_reads} reads at a time · changes run one at a time"
     )
+    beside = ["/healthz", "/readyz", *(["/metrics"] if mcp.metrics else [])]
+    lines.append(f"also answering {', '.join(beside)} · no token needed, and no data in them")
     if not mcp.is_loopback:
         lines.append(
             f"bound to {mcp.host} · reachable by whoever can reach the port, not only by whoever "
