@@ -96,6 +96,17 @@ class ConcurrencyError(CatalogError):
         self.found = found
 
 
+class UnknownOutcomeError(CatalogError):
+    """A commit was sent and nobody can say whether it landed.
+
+    A gateway that times out, or a connection that drops, does so whether or not the catalog had
+    already swapped the table's metadata. Raised only once the table's own history has been read for
+    the commit's stamp and has not settled it, so it is the end of looking rather than the start.
+
+    A subclass for `ConcurrencyError`'s reason: a caller that knows only `CatalogError` still catches
+    it. One that knows this must not say the write did not happen."""
+
+
 @dataclass(frozen=True)
 class Column:
     name: str

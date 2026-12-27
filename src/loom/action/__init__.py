@@ -154,6 +154,7 @@ from .result import (
     UNKNOWN_PARAMETER,
     VALIDATION_FAILED,
     WRITE_FAILED,
+    WRITE_UNKNOWN,
     ActionResult,
     Failure,
 )
@@ -180,6 +181,7 @@ __all__ = [
     "UNKNOWN_PARAMETER",
     "VALIDATION_FAILED",
     "WRITE_FAILED",
+    "WRITE_UNKNOWN",
     "ActionError",
     "ActionResult",
     "ActionRuntime",

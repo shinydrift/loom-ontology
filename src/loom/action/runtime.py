@@ -71,6 +71,7 @@ from ..catalog.base import (
     CatalogError,
     ConcurrencyError,
     RowWriter,
+    UnknownOutcomeError,
     edit_log_writer_for,
     row_writer_for,
 )
@@ -104,6 +105,7 @@ from .result import (
     UNKNOWN_PARAMETER,
     VALIDATION_FAILED,
     WRITE_FAILED,
+    WRITE_UNKNOWN,
     ActionResult,
     Failure,
 )
@@ -446,6 +448,13 @@ class _Run:
             # caller can retry it without first working out what landed.
             self._conflict(catalog, table, pk.column, key, before, e)
             return self._result(REFUSED, key=key, before=before, snapshot=snapshot)
+        except UnknownOutcomeError as e:
+            self._fail(
+                WRITE_UNKNOWN,
+                f"{e}. Read {self.target.api_name} {key!r} before trying again",
+                {"table": table, "readSnapshotId": snapshot, "editId": self.edit_id},
+            )
+            return self._result(FAILED, key=key, before=before, snapshot=snapshot)
         except CatalogError as e:
             self._fail(WRITE_FAILED, str(e))
             return self._result(FAILED, key=key, before=before, snapshot=snapshot)

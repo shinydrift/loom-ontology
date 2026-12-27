@@ -52,8 +52,8 @@ moved on."""
 FAILED = "failed"
 """The write itself failed after the runtime had decided to go ahead.
 
-The one status where nobody knows whether the row changed, which is why it is also logged. The record
-carries the `edit_id`, and the row write stamps that same id into its own Iceberg commit — so the
+`write_failed` beside it means the write was turned down. `write_unknown` means nobody knows whether
+the row changed, even after looking, which is why the run is logged either way. The record carries the `edit_id`, and the row write stamps that same id into its own Iceberg commit — so the
 question `failed` leaves open is answerable from the table's history rather than only by inspection:
 if a snapshot carries the id, the write landed."""
 
@@ -76,6 +76,14 @@ Not retryable: the same caller asking for the same change gets the same answer. 
 policy and never a value, neither the row's nor the caller's."""
 AMBIGUOUS_KEY = "ambiguous_key"
 WRITE_FAILED = "write_failed"
+WRITE_UNKNOWN = "write_unknown"
+"""The catalog never confirmed the write, and the table's history did not settle it.
+
+A timeout or a dropped connection arrives the same way whether or not the commit landed, so the
+runtime looks for the run's `edit_id` in the table's snapshots before it says anything: found, the run
+is `applied`; the table moved on without it, the run lost a race and is retried. This is what is left,
+usually because the catalog cannot be read either. Not retryable: read the object first, because the
+change may already be there."""
 CONFLICT = "conflict"
 """The table moved between the read and the write, and the write was declined.
 
@@ -101,7 +109,7 @@ missing record.
 `loom apply` makes the opposite call (`ApplyResult` goes to `failed` when `_loom_meta` cannot be
 written) and the difference is what the caller can do with the answer. An apply's result lists the
 tables that landed, so `failed` there is unambiguous; an action has no such list, and `failed` on one
-means exactly "your row was not written"."""
+is about the row: it was not written, or nobody can say that it was."""
 
 RETRYABLE = frozenset({CONFLICT})
 """Codes where running the same call again is a sensible response. Everything else needs the
