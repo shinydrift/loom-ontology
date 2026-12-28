@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ...config import parse_size
@@ -38,6 +38,7 @@ from ..ir import (
     TableRef,
     Traverse,
     WordSearch,
+    policy_hints,
     predicate_columns,
     pushdown_hints,
     tables_of,
@@ -144,6 +145,10 @@ class DuckDBEngine:
                 "does not read"
             )
         governed, governed_params = self._governance(tables_of(src), scoped)
+        # The same predicates once more, as far as a scan can use them, so that rows a policy
+        # withholds are mostly not read either. The clause above is what withholds them.
+        hints = {t.alias: policy_hints(t.predicate) for t in tables_of(src)}
+        scans = tuple(replace(s, predicates=(*s.predicates, *hints.get(s.alias, ()))) for s in scans)
         clauses = [c for c in (where, governed) if c]
 
         sql = f"SELECT {select}{select_extra} FROM {frm}"

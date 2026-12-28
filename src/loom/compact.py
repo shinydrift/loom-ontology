@@ -20,6 +20,7 @@ from .catalog.base import (
     LOAD_LOG_TABLE,
     SEQUENCE_LOG_TABLE,
     Catalog,
+    Unused,
     Upkeep,
     upkeep_writer_for,
     vector_table,
@@ -37,10 +38,13 @@ class TableUpkeep:
     catalog: str
     table: str
     found: Upkeep
+    unused: Unused | None = None
+    """None when nobody asked: finding out means listing the table's folders."""
 
     @property
     def pending(self) -> bool:
-        return bool(self.found.small_files or self.found.expirable)
+        unused = self.unused is not None and self.unused.files
+        return bool(self.found.small_files or self.found.expirable or unused)
 
     def describe(self) -> str:
         f = self.found
@@ -48,14 +52,21 @@ class TableUpkeep:
         line += f" · {f.snapshots} snapshot(s), {f.expirable} to expire"
         if f.kept:
             line += f", {f.kept} old one(s) kept: each is the only record of a write that was never logged"
+        if self.unused is not None:
+            line += f" · {self.unused.files} unused file(s), {self.unused.size / 10**6:.1f} MB"
+            if self.unused.kept:
+                line += f": none looked for, {self.unused.kept}"
         return line
 
     def as_json(self) -> dict[str, Any]:
         f = self.found
-        return {
+        out = {
             "catalog": self.catalog, "table": self.table, "files": f.files, "smallFiles": f.small_files,
             "snapshots": f.snapshots, "expirable": f.expirable, "kept": f.kept,
         }
+        if self.unused is not None:
+            out |= {"unusedFiles": self.unused.files, "unusedBytes": self.unused.size}
+        return out
 
 
 @dataclass
@@ -75,17 +86,23 @@ class Compactor:
             named += [(catalog, t) for t in (EDIT_LOG_TABLE, LOAD_LOG_TABLE, SEQUENCE_LOG_TABLE, META_TABLE)]
         return [(c, t) for c, t in dict.fromkeys(named) if self.catalogs[c].table_exists(t)]
 
-    def plan(self, before: datetime | None = None) -> list[TableUpkeep]:
+    def plan(self, before: datetime | None = None, delete_unused: bool = False) -> list[TableUpkeep]:
         recorded = {c: self._recorded(c) for c in {c for c, _ in self.tables()}} if before else {}
-        return [
-            TableUpkeep(
-                c, t, upkeep_writer_for(self.catalogs[c]).upkeep(t, before=before, recorded=recorded.get(c, {}))
-            )
-            for c, t in self.tables()
-        ]
+        plan = []
+        for c, t in self.tables():
+            writer = upkeep_writer_for(self.catalogs[c])
+            found = writer.upkeep(t, before=before, recorded=recorded.get(c, {}))
+            unused = writer.unused_files(t, before=before) if before and delete_unused else None
+            plan.append(TableUpkeep(c, t, found, unused))
+        return plan
 
-    def tidy(self, item: TableUpkeep, before: datetime | None = None) -> dict[str, Any]:
-        """Merge first: it is the half that always helps, and a failure to expire should not cost it."""
+    def tidy(
+        self, item: TableUpkeep, before: datetime | None = None, delete_unused: bool = False
+    ) -> dict[str, Any]:
+        """Merge first: it is the part that always helps, and a failure further on should not cost it.
+
+        Deleting comes last and still finds only what earlier runs let go of: what this one just
+        merged or expired may be being read."""
         writer = upkeep_writer_for(self.catalogs[item.catalog])
         merged = writer.merge_small_files(
             item.table, commit_properties={"loom.compact_id": uuid.uuid4().hex}
@@ -95,10 +112,14 @@ class Compactor:
             expired = writer.expire_snapshots(
                 item.table, before=before, recorded=self._recorded(item.catalog)
             )
-        return {
+        done = {
             "catalog": item.catalog, "table": item.table,
             "filesMerged": merged, "snapshotsExpired": expired,
         }
+        if before is not None and delete_unused:
+            gone = writer.unused_files(item.table, before=before, delete=True)
+            done |= {"filesDeleted": gone.files, "bytesDeleted": gone.size}
+        return done
 
     def _recorded(self, catalog: str) -> dict[str, frozenset[str]]:
         """The ids each log holds. A log that does not exist holds none, so every stamp is kept."""

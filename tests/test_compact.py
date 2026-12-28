@@ -155,3 +155,147 @@ def test_partitions_are_merged_apart(seeded):
     files = list(catalog._load("crm.parted").scan().plan_files())
     assert sorted(f.file.record_count for f in files) == [6, 6]
     assert len(rows(config, "crm.parted")) == 12
+
+
+def manifests(config, table):
+    loaded = open_catalogs(config)["local"]._load(table)
+    return len(loaded.current_snapshot().manifests(loaded.io)), loaded.properties
+
+
+def test_writes_keep_the_lists_of_files_few_without_changing_the_table(seeded):
+    """A read opens every one of them, so without this it slows down with each write until a tidy up."""
+    _, ontology, config = seeded
+    runtime = ActionRuntime(ontology=ontology, catalogs=open_catalogs(config))
+    _, before = manifests(config, "sales.orders")
+    for i in range(25):
+        assert runtime.run("recordOrder", {"orderId": f"n{i}", "customer": "c1", "total": "1.00"}).ok
+    for table in ("sales.orders", EDITS):
+        assert manifests(config, table)[0] < 20
+    assert manifests(config, "sales.orders")[1] == before
+    assert len(rows(config, "sales.orders")) == len({r["id"] for r in rows(config, "sales.orders")}) >= 25
+
+
+def test_a_table_that_says_how_to_keep_them_is_obeyed(seeded):
+    _, ontology, config = seeded
+    with open_catalogs(config)["local"]._load("sales.orders").transaction() as txn:
+        txn.set_properties(**{"commit.manifest-merge.enabled": "false"})
+    runtime = ActionRuntime(ontology=ontology, catalogs=open_catalogs(config))
+    for i in range(22):
+        assert runtime.run("recordOrder", {"orderId": f"n{i}", "customer": "c1", "total": "1.00"}).ok
+    assert manifests(config, "sales.orders")[0] > 20
+
+
+# ---- deleting what nothing uses ------------------------------------------------------
+
+
+def stored(target, table="sales/orders"):
+    return {p for p in (target / ".warehouse" / table).rglob("*") if p.is_file()}
+
+
+def compactor(ontology, config):
+    return build_compactor(ontology, open_catalogs(config))
+
+
+def tidy_all(ontology, config, before=LATER):
+    runtime = compactor(ontology, config)
+    return {t.table: runtime.tidy(t, before, delete_unused=True) for t in runtime.plan(before, True)}
+
+
+@pytest.fixture
+def an_hour_on(monkeypatch):
+    """As if every read that was under way has long finished."""
+    monkeypatch.setattr("loom.catalog.pyiceberg_catalog._STILL_READING", 0.0)
+
+
+def test_unused_files_go_and_every_row_stays(busy, an_hour_on):
+    target, ontology, config = busy
+    orders, edits = rows(config, "sales.orders"), rows(config, EDITS, "edit_id")
+    before = stored(target)
+
+    done = tidy_all(ontology, config)["sales.orders"]
+
+    after = stored(target)
+    assert after < before | after and len([p for p in after if p.suffix == ".parquet"]) == 1
+    assert done["filesDeleted"] == len(before - after) > 12 and done["bytesDeleted"] > 0
+    assert rows(config, "sales.orders") == orders and rows(config, EDITS, "edit_id") == edits
+    assert ActionRuntime(ontology=ontology, catalogs=open_catalogs(config)).run(
+        "recordOrder", {"orderId": "after", "customer": "c1", "total": "1.00"}
+    ).ok
+    tidy_all(ontology, config)
+    assert len(rows(config, "sales.orders")) == len(orders) + 1
+
+
+def test_a_read_that_began_before_the_run_still_finds_its_files(busy):
+    target, ontology, config = busy
+    reading = open_catalogs(config)["local"]._load("sales.orders").scan()
+    expected = reading.to_arrow().num_rows
+    before = stored(target)
+    done = tidy_all(ontology, config)["sales.orders"]
+    assert done["snapshotsExpired"] and not done["filesDeleted"]
+    assert before <= stored(target)
+    assert reading.to_arrow().num_rows == expected
+
+
+def test_history_that_is_kept_can_still_be_read(busy, an_hour_on):
+    _, ontology, config = busy
+    table = open_catalogs(config)["local"]._load("sales.orders")
+    tagged = table.metadata.snapshots[4].snapshot_id
+    table.manage_snapshots().create_tag(tagged, "month-end").commit()
+    expected = table.scan(snapshot_id=tagged).to_arrow().num_rows
+    assert tidy_all(ontology, config)["sales.orders"]["filesDeleted"]
+    table = open_catalogs(config)["local"]._load("sales.orders")
+    assert table.scan(snapshot_id=tagged).to_arrow().num_rows == expected
+
+
+def test_a_leftover_goes_only_once_it_is_old_and_only_if_iceberg_wrote_it(seeded, an_hour_on):
+    import os
+
+    target, ontology, config = seeded
+    data = target / ".warehouse/sales/orders/data"
+    old, new, foreign = data / "old.parquet", data / "new.parquet", data / "README"
+    for path in (old, new, foreign):
+        path.write_bytes(b"x" * 10)
+    outside = data.parent / "other.parquet"
+    outside.write_bytes(b"x")
+    long_ago = (datetime.now(UTC) - timedelta(days=9)).timestamp()
+    for path in (old, foreign, outside):
+        os.utime(path, (long_ago, long_ago))
+
+    done = tidy_all(ontology, config, datetime.now(UTC) - timedelta(days=3))["sales.orders"]
+    assert (done["filesDeleted"], done["bytesDeleted"]) == (1, 10)
+    assert not old.exists() and new.exists() and foreign.exists() and outside.exists()
+
+
+@pytest.mark.parametrize("why", ["gc.enabled", "not all where", "too often"])
+def test_when_in_doubt_nothing_is_deleted(busy, an_hour_on, monkeypatch, why):
+    target, ontology, config = busy
+    table = open_catalogs(config)["local"]._load("sales.orders")
+    if why == "gc.enabled":
+        with table.transaction() as txn:
+            txn.set_properties(**{"gc.enabled": "false"})
+    elif why == "not all where":
+        victim = next(p for p in stored(target) if p.suffix == ".parquet")
+        victim.unlink()
+    else:
+        with table.transaction() as txn:
+            txn.set_properties(**{"write.metadata.previous-versions-max": "3"})
+        monkeypatch.setattr("loom.catalog.pyiceberg_catalog._STILL_READING", 3600.0)
+    before = stored(target)
+    [item] = [t for t in compactor(ontology, config).plan(LATER, True) if t.table == "sales.orders"]
+    assert why in item.describe() and item.unused.files == 0
+    catalog = open_catalogs(config)["local"]
+    assert catalog.unused_files("sales.orders", before=LATER, delete=True).files == 0
+    assert stored(target) == before
+
+
+def test_deleting_has_to_be_asked_for_and_needs_an_age(busy, capsys, an_hour_on):
+    target, _, _ = busy
+    project = str(target / "ontology")
+    assert main(["compact", project, "--delete-unused", "--yes"]) == 1
+    assert "--expire" in capsys.readouterr().err
+    before = stored(target)
+    assert main(["compact", project, "--expire", "1h", "--yes"]) == 0
+    assert before <= stored(target)
+    assert "filesDeleted" not in capsys.readouterr().out
+    assert main(["compact", project, "--expire", "1h", "--delete-unused", "--dry-run"]) == 0
+    assert all(t["unusedFiles"] == 0 for t in json.loads(capsys.readouterr().out))  # all under an hour old

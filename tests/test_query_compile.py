@@ -448,8 +448,8 @@ def test_match_still_governs_the_object_table(engine):
     assert 'AND "t0"."region" IS NOT DISTINCT FROM ?' in q.sql
     assert q.params == ([0.5, -0.5], "stub-v1", 2, "name", "emea", 10)
     assert "region" in {s.alias: s for s in q.scans}["t0"].columns
-    # Never a pushdown hint — that channel is advisory and a policy is not.
-    assert {s.alias: s for s in q.scans}["t0"].predicates == ()
+    # A hint as well, so that less is read. The clause above is what enforces it.
+    assert {s.alias: s for s in q.scans}["t0"].predicates == (("region", "emea"),)
 
 
 def test_capabilities_claim_vector_search():
@@ -558,8 +558,7 @@ def test_the_far_table_is_scanned_for_what_the_hop_reads(engine):
     scan = {s.alias: s for s in q.scans}["l0"]
     assert scan.table == "crm.customers"
     assert scan.columns == ("id", "region", "tier")
-    # The caller's filter may be a pushdown hint; the policy may never be one.
-    assert scan.predicates == (("tier", "gold"),)
+    assert scan.predicates == (("tier", "gold"), ("region", "emea"))
 
 
 def test_the_near_join_column_is_scanned_even_when_it_is_not_projected(engine):
