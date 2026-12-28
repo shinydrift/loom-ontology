@@ -21,7 +21,18 @@ from loom.filters import (
     property_schema,
 )
 from loom.query.engine import Capabilities, CompiledQuery
-from loom.query.ir import ColumnRef, Compare, Const, Contains, In, pushdown_hints
+from loom.query.ir import (
+    And,
+    ColumnRef,
+    Compare,
+    Const,
+    Contains,
+    In,
+    Not,
+    Or,
+    policy_hints,
+    pushdown_hints,
+)
 from loom.resolver import Resolver
 
 VALID = Path(__file__).parent / "fixtures" / "valid"
@@ -352,23 +363,46 @@ def test_membership_selects_only_what_it_named(ontology):
     assert _keys(ontology, {"tier": {"in": ["gold", "bronze"]}}) == {"c1", "c5"}
 
 
-def test_a_governance_predicate_cannot_reach_the_hint_channel(ontology):
-    """It hangs on `TableRef.predicate`, which `pushdown_hints` is not given — the structural
-    version of `ir.TableRef`'s claim that a governance filter is never advisory."""
+REGION, TIER = ColumnRef("t0", "region"), ColumnRef("t0", "tier")
+EMEA, GOLD = Compare("==", REGION, Const("emea")), Compare("==", Const("gold"), TIER)
+
+
+@pytest.mark.parametrize(
+    ("predicate", "hints"),
+    [
+        (None, ()),
+        (EMEA, (("region", "emea"),)),
+        (And(EMEA, And(GOLD, Not(EMEA))), (("region", "emea"), ("tier", "gold"))),
+        (And(Or(EMEA, GOLD), GOLD), (("tier", "gold"),)),
+        # Not something every admitted row has.
+        (Or(EMEA, GOLD), ()),
+        (Not(EMEA), ()),
+        (Compare("!=", REGION, Const("emea")), ()),
+        (Compare("==", REGION, TIER), ()),
+        # Not something a catalog is sure to read as SQL does.
+        (Compare("==", REGION, Const(None)), ()),
+        (Compare("==", REGION, Const(3)), ()),
+        # What a claim the token does not carry leaves behind: undecided, so nothing to go by.
+        (Compare("<", Const(None), Const(None)), ()),
+    ],
+)
+def test_a_policy_hints_at_what_every_row_it_admits_must_have(predicate, hints):
+    assert policy_hints(predicate) == hints
+
+
+def test_a_policy_is_enforced_whether_or_not_its_hint_is_used(ontology):
+    """`_ArrowCatalog` ignores hints, which an adapter may."""
     from loom.expr import parse as parse_expr
     from loom.governance import Policy, bind_policies
+    from loom.query.engines.duckdb import DuckDBEngine
 
-    policy = Policy(
-        name="gold-only", object_type="Customer", rows=parse_expr("object.tier == 'gold'")
+    policy = Policy(name="gold-only", object_type="Customer", rows=parse_expr("object.tier == 'gold'"))
+    resolver = Resolver(
+        ontology=ontology,
+        engine=DuckDBEngine(catalogs={"rest_main": _ArrowCatalog()}),
+        policies=bind_policies(ontology, [policy]).select(None),
     )
-    program = bind_policies(ontology, [policy])
-    engine = _Recording()
-    resolver = Resolver(ontology=ontology, engine=engine, policies=program.select(None))
-    resolver.search("Customer", {"name": "ada"})
-
-    source = engine.plan.source
-    assert source.table.predicate is not None
-    assert pushdown_hints(source.filters) == ()
+    assert [row["customerId"] for row in resolver.search("Customer", {}, limit=500)] == ["c1"]
 
 
 # ---- what a scalar is allowed to be ---------------------------------------------

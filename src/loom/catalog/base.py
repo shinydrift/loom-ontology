@@ -770,11 +770,22 @@ class Upkeep:
     """Old snapshots left alone because they hold the only record of a write Loom made."""
 
 
+@dataclass(frozen=True)
+class Unused:
+    """Files in a table's own folders that nothing in the table refers to any more."""
+
+    files: int = 0
+    size: int = 0
+    """Bytes in storage."""
+    kept: str = ""
+    """Why nothing is deleted although there may be something to delete. Empty when it is."""
+
+
 @runtime_checkable
 class UpkeepWriter(Protocol):
     """Make a table quick again without changing what it says. `loom compact` asks.
 
-    Neither verb can change a row, and both take a table because the tables an ontology is backed by
+    No verb can change a row, and each takes a table because the tables an ontology is backed by
     slow down exactly as Loom's own do. `recorded` is, per property a commit was stamped with, the ids
     the matching log holds: a snapshot stamped with an id that is not there is never dropped."""
 
@@ -783,7 +794,7 @@ class UpkeepWriter(Protocol):
     def upkeep(
         self, table: str, *, before: datetime | None, recorded: Mapping[str, Collection[str]]
     ) -> Upkeep:
-        """What the two verbs below would do. Writes nothing."""
+        """What the next two verbs would do. Writes nothing."""
         ...
 
     def merge_small_files(self, table: str, *, commit_properties: Mapping[str, str]) -> int:
@@ -794,6 +805,13 @@ class UpkeepWriter(Protocol):
         self, table: str, *, before: datetime, recorded: Mapping[str, Collection[str]]
     ) -> int:
         """Drop snapshots older than `before` from the table's history. Returns how many."""
+        ...
+
+    def unused_files(self, table: str, *, before: datetime, delete: bool = False) -> Unused:
+        """Find, and with `delete` remove, files written before `before` that the table has no use for.
+
+        A file is in use while a snapshot the table still has needs it, or one it had within the last
+        hour: a read that began before a merge or an expiry is still reading the old files."""
         ...
 
 

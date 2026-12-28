@@ -286,7 +286,14 @@ to stop working.
 every row its exact-value filters leave, before DuckDB sees any of them, so `memory_limit` alone does
 not bound it. A read that goes past `max_scan` is stopped with an error that says so, and other reads
 carry on. Up to `mcp.concurrent_reads` reads run at once, so allow for the two multiplied together.
-Decoding files takes some memory on top, a couple of hundred MB when they are large, so leave room.
+
+Setting it also changes how files are read: a few thousand rows at a time, rather than well ahead of
+whoever wants them. Without it, one exact filter on a table with a million texts took 1.2 GB to
+return 23 MB; with it, 250 MB. Leave a few hundred MB for that beside the rows themselves.
+
+A policy's exact matches, such as `object.agent == principal.agent`, count as filters here too. They
+are passed to the scan so that rows a caller may not see are mostly not read, and they are enforced
+in the query whatever the scan does with them.
 
 An option not in this table, or a size without a unit, is refused at load.
 

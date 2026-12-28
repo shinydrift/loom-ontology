@@ -80,9 +80,9 @@ class Column:
 #
 # So the merge is the overlap, and the difference stays: `Contains` and `In` are filter-only,
 # `And`/`Or`/`Not` are policy-only. What made a governance predicate un-advisory was never the node *type* — it is
-# the **field**: a predicate hangs on `TableRef.predicate`, which an adapter compiles into `WHERE`,
-# and only `Search.filters` yields `ScanRequest` hints. `pushdown_hints()` below is the one place
-# that decides what may become one, and it cannot be handed a `TableRef`.
+# the **field**: a predicate hangs on `TableRef.predicate`, which an adapter compiles into `WHERE`.
+# `policy_hints()` below may repeat part of it as a scan hint, to read less; the `WHERE` still holds
+# all of it.
 #
 # One thing does not transfer with the merge: the *lowerable subset* rule. A policy's expression is
 # answered twice (SQL and in process) and must mean the same thing both times; a caller's filter is
@@ -187,11 +187,8 @@ class Eq:
 def pushdown_hints(filters: Sequence[Comparison]) -> tuple[tuple[str, object], ...]:
     """The `(column, value)` equality hints a caller's filters imply, for `ScanRequest.predicates`.
 
-    **The one place that decides what may be advisory**, and it takes filters rather than a plan or
-    a table so that a governance predicate cannot reach it: that channel is a pushdown hint an
-    adapter may ignore and the compiled `WHERE` re-applies, which is right for a caller's filter and
-    wrong for a policy. `ir.TableRef` says a predicate is never handed to it; this is what makes
-    that structural instead of remembered.
+    A hint may be ignored, so the compiled `WHERE` applies every filter again. A policy has a function
+    of its own, `policy_hints`, which is stricter about what it passes on.
 
     Equality only, because the channel is a `(column, value)` pair by shape — a range has no
     spelling in it. That costs an Iceberg scan some pruning it could do and costs correctness
@@ -216,8 +213,7 @@ def pushdown_hints(filters: Sequence[Comparison]) -> tuple[tuple[str, object], .
 # ---- the governance predicate --------------------------------------------------
 #
 # What a policy's `rows:` expression lowers to: `Compare` above, plus the composition a caller has
-# no spelling for. Built only by `predicate.lower()`, never from anything a caller sent, and never
-# handed to `ScanRequest.predicates` — see `pushdown_hints`.
+# no spelling for. Built only by `predicate.lower()`, never from anything a caller sent.
 
 
 @dataclass(frozen=True)
@@ -238,6 +234,25 @@ class Not:
 
 
 Predicate = Compare | And | Or | Not
+
+
+def policy_hints(pred: Predicate | None) -> tuple[tuple[str, object], ...]:
+    """The `(column, value)` pairs every row a policy admits must have, so a scan can skip the rest.
+
+    **To read less, never to enforce.** The compiled `WHERE` still carries the whole predicate, so an
+    adapter that ignores these returns the same rows. Without them, a deployment whose policy gives
+    each caller a small share of a table reads all of it for every one of them.
+
+    Only what stands alone or under `&&` counts: one side of an `||`, or anything under a `!`, is not
+    something every admitted row has. Only text and booleans, because those mean the same to a
+    catalog as to SQL; a policy's number is written without regard to the column's scale or width."""
+    if isinstance(pred, And):
+        return policy_hints(pred.left) + policy_hints(pred.right)
+    if isinstance(pred, Compare) and pred.op == "==":
+        for column, const in ((pred.left, pred.right), (pred.right, pred.left)):
+            if isinstance(column, ColumnRef) and isinstance(const, Const) and isinstance(const.value, str | bool):
+                return ((column.column, const.value),)
+    return ()
 
 
 def predicate_columns(pred: Predicate | None) -> set[tuple[str, str]]:

@@ -4,6 +4,30 @@ Versions follow [semantic versioning](https://semver.org). Before 1.0, a minor v
 may change behaviour and says so under **Before you upgrade**; a patch version (0.1.0 to 0.1.1) only
 fixes. The names, inputs and descriptions of the generated tools count as behaviour.
 
+## 0.2.0 (2026-12-28)
+
+### Before you upgrade
+
+- No tool changed its name, inputs or description, and no table has to change. 0.1.0 can read and
+  write what 0.2.0 wrote.
+- `UpkeepWriter` has a new method, `unused_files`, for anyone who implements it.
+
+### Fixed
+
+- `engine.options.max_scan` stops a read before the memory is used rather than after. Pyiceberg
+  decodes a file well ahead of its reader, so a limit of 150 MB still let one read take 1.2 GB. Exact
+  filters on large files take far less memory as well.
+- A policy that gives each caller their own rows, such as `object.agent == principal.agent`, no longer
+  reads everybody's. Its exact matches reach the scan as hints, and the query still enforces them.
+- Reads no longer slow down with every single write in between two runs of `loom compact`. Loom's
+  commits now gather a table's manifests once there are twenty. A table that sets
+  `commit.manifest-merge.enabled` itself keeps what it says.
+
+### Added
+
+- `loom compact --expire AGE --delete-unused` deletes files that no table needs any more, which is
+  what frees disk space.
+
 ## 0.1.0 (2026-12-27)
 
 The first numbered release. Until now a deployment pinned a commit; everything before this is in the

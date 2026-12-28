@@ -33,6 +33,7 @@ from .base import (
     SchemaEdit,
     TableSchema,
     UnknownOutcomeError,
+    Unused,
     Upkeep,
     vector_table,
 )
@@ -47,6 +48,15 @@ _MERGED_FILE = 64 * 1024 * 1024
 """A merge stops taking files here. Above `_SMALL_FILE`, so a merged file is not merged again."""
 _WORTH_MERGING = 5
 _MERGE_ATTEMPTS = 5
+
+_STILL_READING = 3600.0
+"""Seconds a file is kept after the table stopped needing it, for reads that began before that."""
+
+_FEW_MANIFESTS = {"commit.manifest-merge.enabled": "true", "commit.manifest.min-count-to-merge": "20"}
+"""Iceberg's own settings for gathering its lists of files. See `_gather_manifests`."""
+
+_WRITTEN_BY_ICEBERG = (".parquet", ".avro", ".metadata.json")
+"""The only names `unused_files` considers. Anything else in the folder is somebody else's."""
 
 _MAIN = "main"
 """The branch every Loom write targets. Loom has no branch or tag vocabulary — `scan` reads the
@@ -121,12 +131,21 @@ def _namespace_of(table: str) -> str:
     return head
 
 
-def _read_within(scan: Any, max_bytes: int, table: str) -> Any:
-    """`scan.to_arrow()`, given up on as soon as the rows decoded so far pass `max_bytes`.
+_STREAMED = 1_000_000
+"""Files under this many bytes are read whole: decoding one takes less than opening it with care."""
 
-    Counted where each file is decoded, batch by batch and across the threads doing it. Counting what
-    comes out at the end would be too late: pyiceberg decodes whole files ahead of whoever is reading."""
+_ROWS_AT_A_TIME = 16_384
+
+
+def _read_within(scan: Any, max_bytes: int, table: str) -> Any:
+    """`scan.to_arrow()`, given up on as soon as the rows it keeps pass `max_bytes`.
+
+    Counted where each file is decoded, batch by batch and across the threads doing it. That is only
+    in time if a file is also *decoded* batch by batch, and pyiceberg decodes one well ahead of
+    whoever is reading: a filter that kept 23 MB of a large table took 1.2 GB on the way. So files of
+    any size are streamed here instead."""
     from pyiceberg.io.pyarrow import ArrowScan
+    from pyiceberg.manifest import FileFormat
 
     lock, read = threading.Lock(), [0]
 
@@ -139,17 +158,95 @@ def _read_within(scan: Any, max_bytes: int, table: str) -> Any:
             )
 
     class Metered(ArrowScan):
+        def _batches(self, task: Any, deletes_per_file: Any) -> Any:
+            file = task.file
+            if (
+                file.file_format != FileFormat.PARQUET
+                or file.file_size_in_bytes < _STREAMED
+                or self._limit is not None
+                or deletes_per_file.get(file.file_path)
+            ):
+                return super()._record_batches_from_scan_tasks_and_deletes([task], deletes_per_file)
+            return _stream(self, file)
+
         def _record_batches_from_scan_tasks_and_deletes(self, tasks: Any, deletes_per_file: Any) -> Any:
-            check()  # another file may already have used up the room
-            for batch in super()._record_batches_from_scan_tasks_and_deletes(tasks, deletes_per_file):
-                with lock:
-                    read[0] += batch.nbytes
-                check()
-                yield batch
+            for task in tasks:
+                check()  # another file may already have used up the room
+                for batch in self._batches(task, deletes_per_file):
+                    with lock:
+                        read[0] += batch.nbytes
+                    check()
+                    yield batch
 
     return Metered(
         scan.table_metadata, scan.io, scan.projection(), scan.row_filter, scan.case_sensitive, scan.limit
     ).to_table(scan.plan_files())
+
+
+def _stream(scan: Any, file: Any) -> Any:
+    """One Parquet file's rows under an `ArrowScan`'s filter and columns, a few thousand at a time.
+
+    pyiceberg's own `_task_to_record_batches`, except that it asks Arrow for the file through a
+    reader that decodes as it goes. Everything that decides *which* rows and columns, and how an old
+    file fits a schema that has since changed, is still pyiceberg's."""
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+    from pyiceberg.expressions import AlwaysTrue
+    from pyiceberg.expressions.visitors import bind, translate_column_names
+    from pyiceberg.io.pyarrow import (
+        _get_column_projection_values,
+        _to_requested_schema,
+        expression_to_pyarrow,
+        pyarrow_to_schema,
+    )
+    from pyiceberg.schema import prune_columns
+
+    meta, wanted = scan._table_metadata, scan._projected_schema
+    downcast = scan._downcast_ns_timestamp_to_us
+    if downcast is None:
+        downcast = meta.format_version <= 2
+    with scan._io.new_input(file.file_path).open() as source:
+        fragment = ds.ParquetFileFormat().make_fragment(source)
+        schema = pyarrow_to_schema(
+            fragment.physical_schema,
+            meta.name_mapping(),
+            downcast_ns_timestamp_to_us=downcast,
+            format_version=meta.format_version,
+        )
+        missing = _get_column_projection_values(
+            file, wanted, meta.schema(), meta.specs().get(file.spec_id), schema.field_ids
+        )
+        keep = None
+        if scan._bound_row_filter != AlwaysTrue():
+            translated = translate_column_names(
+                scan._bound_row_filter,
+                schema,
+                case_sensitive=scan._case_sensitive,
+                projected_field_values=missing,
+            )
+            keep = expression_to_pyarrow(bind(schema, translated, case_sensitive=scan._case_sensitive), schema)
+            fragment = fragment.subset(filter=keep, schema=fragment.physical_schema)
+        found = prune_columns(schema, scan._projected_field_ids, select_full_types=False)
+        batches = pq.ParquetFile(source, buffer_size=2**20, pre_buffer=False).iter_batches(
+            batch_size=_ROWS_AT_A_TIME,
+            row_groups=[group.id for group in fragment.row_groups],
+            columns=[column.name for column in found.columns],
+        )
+        for batch in batches:
+            rows = pa.Table.from_batches([batch])
+            if keep is not None:
+                rows = rows.filter(keep)
+            if not rows.num_rows:
+                continue
+            yield _to_requested_schema(
+                wanted,
+                found,
+                rows.combine_chunks().to_batches()[0],
+                downcast_ns_timestamp_to_us=downcast,
+                projected_missing_fields=missing,
+                allow_timestamp_tz_mismatch=True,
+            )
 
 
 @dataclass
@@ -348,6 +445,7 @@ class PyIcebergCatalog:
         if not rows:
             return
         tbl = self._load(table)
+        self._gather_manifests(tbl)
         try:
             tbl.append(self._batch(tbl, rows))
         except Exception as e:
@@ -462,6 +560,7 @@ class PyIcebergCatalog:
                 f"concurrency check"
             )
         self._never_reassert(tbl, txn)
+        self._gather_manifests(tbl)
         try:
             txn._stage((), (AssertRefSnapshotId(ref=_MAIN, snapshot_id=expect_snapshot_id),))
             yield tbl, txn
@@ -476,6 +575,19 @@ class PyIcebergCatalog:
             txn.commit_transaction()
         except Exception as e:
             self._settle(table, expect_snapshot_id, stamp, doing, e, asserted=True)
+
+    @staticmethod
+    def _gather_manifests(tbl: Any) -> None:
+        """Have this commit fold the table's small manifests together once there are twenty.
+
+        A commit adds a manifest, the list of the files it wrote, and a read opens every manifest to
+        learn which files it needs. After a day of single row writes that took longer than reading
+        the files did, and nothing a filter rules out made it shorter.
+
+        A table that sets these properties itself keeps what it says. They are filled in on this copy
+        of the metadata only, as in `_never_reassert`."""
+        for name, value in _FEW_MANIFESTS.items():
+            tbl.metadata.properties.setdefault(name, value)
 
     @staticmethod
     def _never_reassert(tbl: Any, txn: Any) -> None:
@@ -954,6 +1066,111 @@ class PyIcebergCatalog:
                 old.append(snapshot.snapshot_id)
         return old, kept
 
+    def unused_files(self, table: str, *, before: datetime, delete: bool = False) -> Unused:
+        """What lies in the table's `data` and `metadata` folders, less everything the table needs.
+
+        Listing finds what following the expired snapshots would not: files left by a write that
+        failed, and by every expiry before this existed.
+
+        Three things keep a needed file safe. A file newer than `before` may belong to a write that
+        has not committed yet. What a recent version of the table needed may still be being read
+        (`_recent_versions`). And the listing has to contain everything the table needs from those
+        folders: when it does not, the two are not naming files the same way, and nothing is deleted."""
+        tbl = self._load(table)
+        try:
+            return self._unused(tbl, before, delete)
+        except CatalogError:
+            raise
+        except Exception as e:
+            raise CatalogError(
+                f"could not clear unused files of '{table}' in catalog '{self.name}': {e}"
+            ) from e
+
+    def _unused(self, tbl: Any, before: datetime, delete: bool) -> Unused:
+        from pyarrow.fs import FileSelector, FileType
+        from pyiceberg.io.pyarrow import PyArrowFileIO
+
+        if str(tbl.properties.get("gc.enabled", "true")).lower() == "false":
+            return Unused(kept="the table sets gc.enabled to false")
+        if not isinstance(tbl.io, PyArrowFileIO):
+            return Unused(kept=f"files cannot be listed through {type(tbl.io).__name__}")
+
+        def path(location: str) -> str:
+            return tbl.io.parse_location(location, tbl.io.properties)[2]
+
+        versions = self._recent_versions(tbl)
+        if versions is None:
+            return Unused(kept="it changes too often to know what is still being read")
+        needed = {path(f) for f in self._needed(tbl.io, versions)}
+
+        scheme, netloc, root = tbl.io.parse_location(tbl.location(), tbl.io.properties)
+        fs = tbl.io.fs_by_scheme(scheme, netloc)
+        folders = [f"{root.rstrip('/')}/{name}/" for name in ("data", "metadata")]
+        listed = {
+            info.path: info
+            for folder in folders
+            for info in fs.get_file_info(FileSelector(folder, recursive=True, allow_not_found=True))
+            if info.type == FileType.File
+        }
+        missing = [f for f in needed if f.startswith(tuple(folders)) and f not in listed]
+        if missing or path(tbl.metadata_location) not in listed:
+            return Unused(kept="its files are not all where the table says they are")
+
+        # Read again now that the listing is done, in case a commit since then took up an old file.
+        latest = self._recent_versions(tbl.refresh())
+        if latest is None:
+            return Unused(kept="it changes too often to know what is still being read")
+        needed |= {path(f) for f in self._needed(tbl.io, latest)}
+
+        unused = [
+            info
+            for name, info in listed.items()
+            if name not in needed and name.endswith(_WRITTEN_BY_ICEBERG) and info.mtime < before
+        ]
+        if delete:
+            for info in unused:
+                fs.delete_file(info.path)
+        return Unused(files=len(unused), size=sum(info.size for info in unused))
+
+    @staticmethod
+    def _recent_versions(tbl: Any) -> list[tuple[str, Any]] | None:
+        """The table's metadata now, and each earlier version a read under way may have started from.
+
+        None when the table no longer lists them all, because it changed more often in that time than
+        it keeps versions."""
+        from pyiceberg.serializers import FromInputFile
+
+        since = (time.time() - _STILL_READING) * 1000
+        log = tbl.metadata.metadata_log
+        versions = [(tbl.metadata_location, tbl.metadata)]
+        superseded = tbl.metadata.last_updated_ms
+        for entry in reversed(log):
+            if superseded < since:
+                return versions
+            file = tbl.io.new_input(entry.metadata_file)
+            versions.append((entry.metadata_file, FromInputFile.table_metadata(file)))
+            superseded = entry.timestamp_ms
+        most = int(tbl.properties.get("write.metadata.previous-versions-max", 100))
+        return None if superseded >= since and len(log) >= most else versions
+
+    @staticmethod
+    def _needed(io: Any, versions: list[tuple[str, Any]]) -> set[str]:
+        """Every file these versions of a table refer to, from their own metadata down to the data."""
+        needed: set[str] = set()
+        lists, manifests = {}, {}
+        for location, meta in versions:
+            needed.add(location)
+            needed.update(entry.metadata_file for entry in meta.metadata_log)
+            needed.update(s.statistics_path for s in (*meta.statistics, *meta.partition_statistics))
+            lists.update({s.manifest_list: s for s in meta.snapshots})
+        for name, snapshot in lists.items():
+            needed.add(name)
+            manifests.update({m.manifest_path: m for m in snapshot.manifests(io)})
+        for name, manifest in manifests.items():
+            needed.add(name)
+            needed.update(e.data_file.file_path for e in manifest.fetch_manifest_entry(io))
+        return needed
+
     # --- shared by both log ports --------------------------------------------------------
 
     def _ensure_meta_table(self, table: str, columns: Sequence[Column]) -> None:
@@ -967,6 +1184,7 @@ class PyIcebergCatalog:
     ) -> None:
         self._ensure_meta_table(table, columns)
         tbl = self._load(table)
+        self._gather_manifests(tbl)
         try:
             tbl.append(self._batch(tbl, [row]))
         except Exception as e:

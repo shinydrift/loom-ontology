@@ -1089,9 +1089,13 @@ def cmd_compact(args) -> int:
 
     Every action leaves a small file and a snapshot behind, in the table it changed and in the edit
     log, and each one makes the next read and the next write a little slower. Merging files is always
-    done; shortening history is done only when `--expire` says how much to keep, because it is the one
-    half that gives something up."""
+    done; shortening history is done only when `--expire` says how much to keep, because it gives
+    something up; and files are deleted only with `--delete-unused`, because that is for good."""
     from datetime import UTC, datetime
+
+    if args.delete_unused and not args.expire:
+        print("error: --delete-unused needs --expire, which says how old a file has to be", file=sys.stderr)
+        return 1
 
     diag = Diagnostics()
     try:
@@ -1106,7 +1110,7 @@ def cmd_compact(args) -> int:
     before = datetime.now(UTC) - args.expire if args.expire else None
     try:
         runtime = build_compactor(ontology, open_catalogs(config))
-        plan = runtime.plan(before)
+        plan = runtime.plan(before, args.delete_unused)
         for item in plan:
             print(item.describe(), file=sys.stderr)
         work = [item for item in plan if item.pending]
@@ -1120,12 +1124,15 @@ def cmd_compact(args) -> int:
             return 1
         done = []
         for item in work:
-            done.append(runtime.tidy(item, before))
-            print(
+            done.append(runtime.tidy(item, before, args.delete_unused))
+            line = (
                 f"{item.catalog}.{item.table}: {done[-1]['filesMerged']} fewer file(s), "
-                f"{done[-1]['snapshotsExpired']} snapshot(s) expired",
-                file=sys.stderr,
+                f"{done[-1]['snapshotsExpired']} snapshot(s) expired"
             )
+            if args.delete_unused:
+                line += f", {done[-1]['filesDeleted']} unused file(s) deleted"
+                line += f" ({done[-1]['bytesDeleted'] / 10**6:.1f} MB)"
+            print(line, file=sys.stderr)
     except CatalogError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -1902,6 +1909,11 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         metavar="AGE",
         help="also drop table snapshots older than AGE, such as 30d or 12h (default: keep them all)",
+    )
+    c.add_argument(
+        "--delete-unused",
+        action="store_true",
+        help="with --expire: also delete files older than AGE that no table needs any more, to free space",
     )
     c.add_argument("--dry-run", action="store_true", help="report what would change, write nothing")
     c.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
