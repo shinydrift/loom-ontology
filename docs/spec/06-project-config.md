@@ -28,6 +28,7 @@ mcp:
   concurrent_reads: 4             # reads that may run at once, 1 to 64 · changes run one at a time
   request_log: true               # a line per call on stderr · default on over http, off over stdio
   metrics: false                  # http only · serve /metrics for Prometheus
+  events: false                   # let callers ask what changed, with MCP's events/poll
   auth:                           # http only · the authorization server this deployment believes
     issuer: https://issuer.example
     audience: loom-prod
@@ -364,6 +365,12 @@ Changes (`run_` tools, `dryRun` included) always run one at a time and queue sep
 change never takes a read's place. Each running read holds the rows it scanned in memory until it
 answers, which is what makes this a setting. `1` turns overlapping off altogether: every call, read or
 change, waits for the one before it.
+
+*`events`* offers `events/list` and `events/poll` of MCP's events extension, with the one event
+`object.changed`. Policies apply to it as they do to reads, and it adds no tool. It is off by default
+because it tells a caller something reading does not, which is when a record changed and whether an
+action did it. Every catalog that backs an object type has to keep a history that can be compared.
+A poll waits in the same queue as the read tools. See [the guide](../guide/changes.md).
 
 *Running it.* Over HTTP three more paths answer beside `mcp.path`, and `mcp.path` may not be one of
 them. None needs a token or checks `Host`, since a load balancer has neither to give, and none says

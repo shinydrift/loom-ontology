@@ -17,7 +17,7 @@ import time
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ from .base import (
     UnknownOutcomeError,
     Unused,
     Upkeep,
+    Version,
     vector_table,
 )
 
@@ -138,7 +139,18 @@ _ROWS_AT_A_TIME = 16_384
 
 
 def _read_within(scan: Any, max_bytes: int, table: str) -> Any:
-    """`scan.to_arrow()`, given up on as soon as the rows it keeps pass `max_bytes`.
+    """`scan.to_arrow()`, held to `max_bytes`. See `_read_files`."""
+    return _read_files(
+        scan.table_metadata, scan.io, scan.projection(), scan.row_filter, scan.plan_files(), table,
+        max_bytes, case_sensitive=scan.case_sensitive, limit=scan.limit,
+    )
+
+
+def _read_files(
+    meta: Any, io: Any, columns: Any, row_filter: Any, files: Any, table: str, max_bytes: int,
+    *, case_sensitive: bool = True, limit: int | None = None,
+) -> Any:
+    """The rows of some of a table's files, given up on as soon as the rows it keeps pass `max_bytes`.
 
     Counted where each file is decoded, batch by batch and across the threads doing it. That is only
     in time if a file is also *decoded* batch by batch, and pyiceberg decodes one well ahead of
@@ -178,9 +190,38 @@ def _read_within(scan: Any, max_bytes: int, table: str) -> Any:
                     check()
                     yield batch
 
-    return Metered(
-        scan.table_metadata, scan.io, scan.projection(), scan.row_filter, scan.case_sensitive, scan.limit
-    ).to_table(scan.plan_files())
+    return Metered(meta, io, columns, row_filter, case_sensitive, limit).to_table(files)
+
+
+def _differing(old: Any, new: Any, key: str) -> list[tuple[dict | None, dict | None]]:
+    """The rows two Arrow tables disagree about, matched by `key`.
+
+    Compared a column at a time, and only rows that differ become Python objects: one changed row in
+    a large file means reading that file twice, and most of it says the same thing both times."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    where = pc.index_in(old[key], value_set=new[key].combine_chunks())
+    stayed = pc.is_valid(where)
+    was, now = old.filter(stayed), new.take(where.drop_null())
+    differs = pa.chunked_array([pa.repeat(pa.scalar(False), was.num_rows)])
+    for name in was.column_names:
+        a, b = was[name], now[name]
+        # Null equals null here, and NaN equals NaN, or every rewritten file would report them. The
+        # second half is what keeps a null and a NaN apart.
+        both = pc.and_(pc.is_null(a, nan_is_null=True), pc.is_null(b, nan_is_null=True))
+        same = pc.or_(pc.fill_null(pc.equal(a, b), False), both)
+        same = pc.and_(same, pc.equal(pc.is_valid(a), pc.is_valid(b)))
+        differs = pc.or_(differs, pc.invert(same))
+    out = [*zip(was.filter(differs).to_pylist(), now.filter(differs).to_pylist(), strict=True)]
+    out += [(row, None) for row in old.filter(pc.invert(stayed)).to_pylist()]
+    came = pc.invert(pc.is_in(new[key], value_set=old[key].combine_chunks()))
+    out += [(None, row) for row in new.filter(came).to_pylist()]
+    return sorted(out, key=lambda pair: _sortable((pair[1] or pair[0])[key]))
+
+
+def _sortable(key: Any) -> tuple[bool, Any]:
+    return key is not None, 0 if key is None else key
 
 
 def _stream(scan: Any, file: Any) -> Any:
@@ -253,7 +294,7 @@ def _stream(scan: Any, file: Any) -> Any:
 class PyIcebergCatalog:
     """Adapts a constructed pyiceberg catalog to every port in `base.py`.
 
-    One class implements all nine because pyiceberg can do all nine; that is not the same as the
+    One class implements all ten because pyiceberg can do all ten; that is not the same as the
     ports being one port. What each *caller* is handed is decided by which of `writer_for` /
     `row_writer_for` / `bulk_writer_for` / `edit_log_writer_for` / `load_log_writer_for` /
     `sequence_log_writer_for` / `vector_writer_for` / `upkeep_writer_for` it asked, and the type it holds is what bounds
@@ -319,6 +360,74 @@ class PyIcebergCatalog:
     def current_snapshot_id(self, table: str) -> int | None:
         snapshot = self._load(table).current_snapshot()
         return snapshot.snapshot_id if snapshot is not None else None
+
+    def versions(self, table: str, since: int | None) -> tuple[Version, ...] | None:
+        tbl = self._load(table)
+        found, at = [], tbl.current_snapshot()
+        while at is not None and at.snapshot_id != since:
+            summary = at.summary.additional_properties if at.summary else {}
+            found.append(
+                Version(
+                    snapshot_id=at.snapshot_id,
+                    at=datetime.fromtimestamp(at.timestamp_ms / 1000, UTC),
+                    stamps={k: v for k, v in summary.items() if k.startswith("loom.")},
+                )
+            )
+            if at.parent_snapshot_id is None:
+                return tuple(reversed(found)) if since is None else None
+            at = tbl.snapshot_by_id(at.parent_snapshot_id)
+            if at is None:  # expired
+                return None
+        # An empty table asked about from a snapshot it no longer has was made anew.
+        return None if at is None and since is not None else tuple(reversed(found))
+
+    def changed_rows(
+        self,
+        table: str,
+        key_column: str,
+        columns: Sequence[str],
+        *,
+        before: int | None,
+        after: int | None,
+        keys: Sequence[Any] | None = None,
+        max_bytes: int | None = None,
+    ) -> list[tuple[dict[str, Any] | None, dict[str, Any] | None]]:
+        from pyiceberg.expressions import AlwaysTrue
+        from pyiceberg.io.pyarrow import ArrowScan
+
+        tbl = self._load(table)
+        rows = AlwaysTrue() if keys is None else self._keys_filter(key_column, keys)
+
+        def files(snapshot: int | None) -> dict[Any, Any]:
+            if snapshot is None:
+                return {}
+            # A file whose rows were deleted beside it is not the file it was before.
+            return {
+                (task.file.file_path, frozenset((d.file_path, d.record_count) for d in task.delete_files)): task
+                for task in tbl.scan(row_filter=rows, snapshot_id=snapshot).plan_files()
+            }
+
+        try:
+            had, has = files(before), files(after)
+            # Both sides through today's columns, so a renamed or added one is no difference by itself.
+            wanted = tbl.schema().select(*dict.fromkeys((key_column, *columns)))
+            room, sides = max_bytes, []
+            for mine, other in ((had, has), (has, had)):
+                tasks = [mine[name] for name in mine.keys() - other.keys()]
+                if room is None:
+                    side = ArrowScan(tbl.metadata, tbl.io, wanted, rows).to_table(tasks)
+                else:
+                    side = _read_files(tbl.metadata, tbl.io, wanted, rows, tasks, table, room)
+                    room -= side.nbytes
+                sides.append(side)
+            old, new = sides
+            return _differing(old, new.cast(old.schema), key_column)
+        except ScanTooLarge:
+            raise
+        except Exception as e:
+            raise CatalogError(
+                f"could not compare snapshots {before} and {after} of '{table}' in catalog '{self.name}': {e}"
+            ) from e
 
     def _row_filter(self, predicates: Sequence[tuple[str, Any]]):
         """Lower equality pairs to a pyiceberg expression for file/row-group pruning.

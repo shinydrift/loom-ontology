@@ -6,12 +6,25 @@ fixes. The names, inputs and descriptions of the generated tools count as behavi
 
 ## Unreleased
 
+### Before you upgrade
+
+- `mcp` must be 2.4 or newer.
+- No tool changed its name, inputs or description, and no table has to change.
+
 ### Fixed
 
 - A text holding a character such as U+2028, common in text copied from the web, no longer makes
   `loom ingest` refuse a valid NDJSON file.
 - Searching passages by words is several times faster on many documents, with the same results. It uses
   every processor core rather than one, and counts a word only in the texts that contain it.
+
+### Added
+
+- `mcp.events: true` lets a program ask what changed since it last asked, with `events/poll` of MCP's
+  events extension. It covers actions, loads and other programs that write to the same tables, follows
+  the caller's policies, and needs no new table. See [the guide](docs/guide/changes.md). Off by default.
+- `ChangeReader`, an optional port for catalogs, is what the feed reads through. A catalog without it
+  works as before, unless `mcp.events` is on.
 
 ## 0.2.0 (2026-12-28)
 
