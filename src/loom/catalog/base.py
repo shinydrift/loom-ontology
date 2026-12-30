@@ -64,7 +64,7 @@ catalog, against a backend that doesn't implement what was asked for.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
@@ -815,6 +815,49 @@ class UpkeepWriter(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Version:
+    """One snapshot of a table, and what Loom stamped into the commit that made it."""
+
+    snapshot_id: int
+    at: datetime
+    stamps: Mapping[str, str] = field(default_factory=dict)
+
+
+@runtime_checkable
+class ChangeReader(Protocol):
+    """Say what changed in a table between two snapshots. `mcp.events` asks.
+
+    Reading only. Every writer that commits to the table is covered, because it is the table's own
+    history that is read and not a log somebody has to remember to write to."""
+
+    name: str
+
+    def versions(self, table: str, since: int | None) -> tuple[Version, ...] | None:
+        """The snapshots after `since`, oldest first; `since=None` is the table before its first one.
+
+        None when the history no longer reaches back to `since`, so nobody can say what was missed."""
+        ...
+
+    def changed_rows(
+        self,
+        table: str,
+        key_column: str,
+        columns: Sequence[str],
+        *,
+        before: int | None,
+        after: int | None,
+        keys: Sequence[Any] | None = None,
+        max_bytes: int | None = None,
+    ) -> list[tuple[dict[str, Any] | None, dict[str, Any] | None]]:
+        """Each row that differs in `columns`, as it was and as it is, in the order of its key.
+
+        None stands for a row that was not there. Only files that one snapshot has and the other does
+        not are read, so a table whose files were merely merged costs a read and reports nothing.
+        `keys` narrows it to those rows. Raises `ScanTooLarge` past `max_bytes`, both sides together."""
+        ...
+
+
 def writer_for(catalog: Catalog) -> CatalogWriter:
     """Exchange a read handle for one that can change a table's shape. `loom apply` asks."""
     return _port_for(catalog, CatalogWriter, "schema writes", "'loom apply' to execute against")
@@ -877,6 +920,12 @@ def vector_writer_for(catalog: Catalog) -> VectorWriter:
 def upkeep_writer_for(catalog: Catalog) -> UpkeepWriter:
     """Exchange a read handle for one that can tidy a table's files and history."""
     return _port_for(catalog, UpkeepWriter, "table upkeep", "'loom compact' to tidy")
+
+
+def change_reader_for(catalog: Catalog) -> ChangeReader:
+    """The same handle, if it can say what changed. A named exchange though it writes nothing, so that
+    a backend without history is refused when a server starts and not at the first question."""
+    return _port_for(catalog, ChangeReader, "reading changes", "'mcp.events' to report from")
 
 
 def _port_for(catalog: Catalog, port: type, plane: str, purpose: str):

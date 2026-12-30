@@ -22,7 +22,8 @@ action commits first, the merge is planned again from the table as it is then.
 
 **`--expire AGE`** also drops snapshots older than `AGE` from each table's history, and is what makes
 edits quick again. It is off unless you ask, because it gives something up: you can no longer read the
-table as it was back then. Two kinds of old snapshot are always kept:
+table as it was back then, and a program that [asks what changed](./changes.md) can be away no longer
+than that. Two kinds of old snapshot are always kept:
 
 - the current one of every branch, and every tagged one;
 - one stamped with an edit or a load that is missing from Loom's log, since that stamp is then the

@@ -4,6 +4,21 @@ Versions follow [semantic versioning](https://semver.org). Before 1.0, a minor v
 may change behaviour and says so under **Before you upgrade**; a patch version (0.1.0 to 0.1.1) only
 fixes. The names, inputs and descriptions of the generated tools count as behaviour.
 
+## Unreleased
+
+### Before you upgrade
+
+- `mcp` must be 2.4 or newer.
+- No tool changed its name, inputs or description, and no table has to change.
+
+### Added
+
+- `mcp.events: true` lets a program ask what changed since it last asked, with `events/poll` of MCP's
+  events extension. It covers actions, loads and other programs that write to the same tables, follows
+  the caller's policies, and needs no new table. See [the guide](docs/guide/changes.md). Off by default.
+- `ChangeReader`, an optional port for catalogs, is what the feed reads through. A catalog without it
+  works as before, unless `mcp.events` is on.
+
 ## 0.2.0 (2026-12-28)
 
 ### Before you upgrade
