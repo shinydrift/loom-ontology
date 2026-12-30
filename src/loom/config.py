@@ -75,7 +75,7 @@ _INGEST_KEYS = {"name", "objectType", "mode", "format", "columns"}
 _SEQUENCE_KEYS = {"name", "loads"}
 _CATALOG_KEYS = {"type", "uri", "warehouse", "auth", "properties"}
 _ENGINE_KEYS = {"type", "options"}
-_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads", "request_log", "metrics"}
+_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads", "request_log", "metrics", "events"}
 _ENGINE_SIZES = {"max_scan", "memory_limit", "max_temp_directory_size"}
 _ENGINE_OPTIONS = _ENGINE_SIZES | {"threads", "temp_directory"}
 _SIZE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT])(i?)B$", re.IGNORECASE)
@@ -225,6 +225,11 @@ class McpConfig:
     A spawned server's stderr belongs to the client that spawned it, which may show it to a person."""
     metrics: bool = False
     """Whether `/metrics` is served. Off by default, because it is readable without a token."""
+
+    events: bool = False
+    """Whether callers may ask what changed, through MCP's events extension. See `feed.py`.
+
+    Off by default, because it tells a caller something reading does not: when a record changed."""
 
     @property
     def logs_requests(self) -> bool:
@@ -645,7 +650,7 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         concurrent = DEFAULT_CONCURRENT_READS
 
     switches = {}
-    for key in ("request_log", "metrics"):
+    for key in ("request_log", "metrics", "events"):
         switches[key] = raw.get(key)
         if switches[key] is not None and not isinstance(switches[key], bool):
             diag.error(f"'mcp.{key}' must be true or false, got {switches[key]!r}", loc)
@@ -668,6 +673,7 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         auth=_parse_auth(raw.get("auth"), loc, diag),
         request_log=switches["request_log"],
         metrics=bool(switches["metrics"]),
+        events=bool(switches["events"]),
     )
     if declared:
         _check_transport_posture(config, raw, loc, diag)

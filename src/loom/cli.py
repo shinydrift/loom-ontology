@@ -1483,6 +1483,8 @@ def _transport_mode(config) -> list[str]:
         if mcp.concurrent_reads == 1
         else f"up to {mcp.concurrent_reads} reads at a time · changes run one at a time"
     )
+    if mcp.events:
+        lines.append("changes can be asked for · events/poll, for programs that support MCP events")
     beside = ["/healthz", "/readyz", *(["/metrics"] if mcp.metrics else [])]
     lines.append(f"also answering {', '.join(beside)} · no token needed, and no data in them")
     if not mcp.is_loopback:

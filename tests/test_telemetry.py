@@ -30,10 +30,17 @@ def test_the_request_log_is_on_over_http_and_off_over_a_pipe(tmp_path):
     assert not config(tmp_path, "{ transport: http, request_log: false }")[0].logs_requests
 
 
+def test_events_are_off_unless_asked_for_and_need_no_http(tmp_path):
+    assert not config(tmp_path, "{ transport: http }")[0].events
+    mcp, errors, _ = config(tmp_path, "{ transport: stdio, events: true }")
+    assert mcp.events and not errors
+
+
 @pytest.mark.parametrize(
     ("mcp", "says"),
     [
         ("{ transport: http, metrics: 1 }", "'mcp.metrics' must be true or false"),
+        ("{ transport: http, events: 1 }", "'mcp.events' must be true or false"),
         ("{ transport: stdio, metrics: true }", "mcp.metrics set but transport is 'stdio'"),
         ("{ transport: http, path: /healthz }", "Loom answers itself"),
     ],

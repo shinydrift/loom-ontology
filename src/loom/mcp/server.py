@@ -22,9 +22,10 @@ from typing import Any
 
 from ..action import ActionError, ActionRuntime
 from ..catalog.base import ScanTooLarge
-from ..config import DEFAULT_CONCURRENT_READS, LoomConfig, McpConfig
+from ..config import DEFAULT_CONCURRENT_READS, LoomConfig, McpConfig, parse_size
 from ..embed.match import Matcher
 from ..embed.provider import EmbeddingError
+from ..feed import Feed
 from ..governance import PolicyProgram
 from ..model import Ontology
 from ..resolver import Resolver, ResolverError
@@ -41,6 +42,9 @@ class LoomMCPServer:
     concurrent_reads: int = DEFAULT_CONCURRENT_READS
     telemetry: Telemetry = field(default_factory=Telemetry)
     readiness: Readiness | None = None
+    feed: Feed | None = None
+    """What changed, for `events/poll`. None unless `mcp.events` asks for it."""
+    program: PolicyProgram | None = None
 
     @classmethod
     def from_resolver(
@@ -227,6 +231,12 @@ def build_server(ontology: Ontology, config: LoomConfig, catalogs: Mapping[str, 
         matcher=matching,
         concurrent_reads=config.mcp.concurrent_reads,
     )
+    if config.mcp.events:
+        # The same policies as a read, selected per call like one. What it holds is a `ChangeReader`,
+        # so the sentence above about what this process can change stands.
+        room = config.engine.options.get("max_scan")
+        server.feed = Feed(ontology, open_cats, None if room is None else parse_size(room))
+        server.program = reads.program
     server.telemetry = Telemetry(log=config.mcp.logs_requests)
     server.readiness = Readiness(_catalogs_answer(ontology, open_cats), server.telemetry)
     # The announcing resolver, deliberately: what a caller of this function wants it for is the
@@ -348,6 +358,10 @@ def build_mcp_server(loom_server: LoomMCPServer):
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
     )
+    if loom_server.feed is not None:
+        from .events import serve_events
+
+        serve_events(server, loom_server, reads)
     return server
 
 

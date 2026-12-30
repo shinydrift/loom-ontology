@@ -456,7 +456,7 @@ def governed(tmp_path_factory, issuer):
     )
     config.write_text(
         config.read_text()
-        .replace("  transport: stdio\n", f"  transport: http\n  port: {port}\n{auth_block}")
+        .replace("  transport: stdio\n", f"  transport: http\n  port: {port}\n  events: true\n{auth_block}")
         .replace("  ingest: allowed\n", f"  ingest: allowed\n{GOVERNED}")
     )
 
@@ -561,3 +561,107 @@ def test_loom_query_refuses_the_config_this_server_is_running(governed):
     )
     assert result.returncode == 1
     assert "own-orders" in result.stderr and "nobody is attested here" in result.stderr
+
+
+# ---- what changed, for the caller who asks -------------------------------------------
+
+
+def _with_client(url: str, headers: dict, use, mode: str = "auto"):
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    async def drive():
+        async with httpx2.AsyncClient(headers=headers) as http_client:
+            async with Client(streamable_http_client(url, http_client=http_client), mode=mode) as client:
+                return await use(client)
+
+    return asyncio.run(asyncio.wait_for(drive(), TIMEOUT))
+
+
+def _poll(url: str, headers: dict, name: str = "object.changed", **params):
+    from loom.mcp.events import POLL, PollParams
+
+    return _with_client(url, headers, lambda c: c.request(POLL, PollParams(name=name, **params)))
+
+
+def _refusal(url: str, headers: dict, **params):
+    from mcp.shared.exceptions import MCPError
+
+    from loom.mcp.events import POLL, PollParams
+
+    async def ask(client):
+        with pytest.raises(MCPError) as refused:  # inside, or closing the client wraps it in a group
+            await client.request(POLL, PollParams(**{"name": "object.changed", **params}))
+        return refused.value.error
+
+    return _with_client(url, headers, ask)
+
+
+def test_the_event_is_advertised_and_no_tool_is_added(governed, issuer):
+    from mcp.types import PaginatedRequestParams
+
+    from loom.mcp.events import IDENTIFIER, LIST
+
+    async def look(client):
+        listed = await client.request(LIST, PaginatedRequestParams())
+        return client.server_capabilities, listed.events, await client.list_tools()
+
+    capabilities, events, tools = _with_client(governed.url, issuer.headers("c1"), look)
+    assert IDENTIFIER in capabilities.extensions
+    assert [(e["name"], e["delivery"]) for e in events] == [("object.changed", ["poll"])]
+    assert "Order" in events[0]["inputSchema"]["properties"]["objectType"]["enum"]
+    assert not [t.name for t in tools.tools if "event" in t.name or "change" in t.name]
+
+
+def test_each_caller_hears_only_of_what_they_may_see(governed, issuer):
+    alice, bob = issuer.headers("c1"), issuer.headers("c2")
+    about = {"objectType": "Order"}
+    starts = [_poll(governed.url, who, arguments=about) for who in (alice, bob)]
+    assert all(s.events == [] and s.next_poll_ms > 0 for s in starts)
+
+    from loom import build
+    from loom.action import ActionRuntime
+    from loom.catalog import open_catalogs
+    from loom.config import find_config, load_config
+    from loom.errors import Diagnostics
+
+    config = load_config(find_config(governed.project / "ontology"), Diagnostics())
+    ontology, _ = build(governed.project / "ontology")
+    # From another process than the one that serves, which is what a change usually is.
+    done = ActionRuntime(ontology=ontology, catalogs=open_catalogs(config)).run(
+        "recordOrder", {"orderId": "o-new", "customer": "c1", "total": "5.00"}
+    )
+    heard = _poll(governed.url, alice, arguments=about, cursor=starts[0].cursor)
+    (event,) = heard.events
+    assert event["data"] == {
+        "objectType": "Order", "key": "o-new", "change": "created", "properties": [],
+        "source": {"kind": "action", "editId": done.edit_id},
+    }
+    assert not (heard.truncated or heard.has_more)
+    not_heard = _poll(governed.url, bob, arguments=about, cursor=starts[1].cursor)
+    assert not_heard.events == [] and not_heard.cursor == heard.cursor
+
+
+@pytest.mark.parametrize(
+    "params, code, says",
+    [
+        ({"name": "nope"}, -32023, "unknown event"),
+        ({"arguments": {}}, -32602, "objectType"),
+        ({"arguments": {"objectType": "Nope"}}, -32602, "unknown objectType"),
+        ({"arguments": {"objectType": "Order", "key": "o1"}}, -32602, "unknown argument"),
+        ({"arguments": {"objectType": "Order", "keys": "o1"}}, -32602, "must be a list"),
+        ({"arguments": {"objectType": "Order"}, "cursor": "x"}, -32602, "not one this server gave"),
+    ],
+)
+def test_a_question_it_cannot_take_is_an_error_that_says_why(governed, issuer, params, code, says):
+    error = _refusal(governed.url, issuer.headers("c1"), **params)
+    assert error.code == code and says in error.message
+
+
+def test_a_server_that_was_not_told_to_offers_no_events(served, issuer):
+    assert _refusal(served.url, issuer.headers("c1"), arguments={"objectType": "Order"}).code == -32601
+
+
+def test_asking_needs_a_token_too(governed):
+    response = httpx2.post(governed.url, json={"method": "events/poll"}, headers=PROTOCOL_HEADERS, timeout=10)
+    assert response.status_code == 401
