@@ -4,6 +4,15 @@ Versions follow [semantic versioning](https://semver.org). Before 1.0, a minor v
 may change behaviour and says so under **Before you upgrade**; a patch version (0.1.0 to 0.1.1) only
 fixes. The names, inputs and descriptions of the generated tools count as behaviour.
 
+## Unreleased
+
+### Fixed
+
+- A text holding a character such as U+2028, common in text copied from the web, no longer makes
+  `loom ingest` refuse a valid NDJSON file.
+- Searching passages by words is several times faster on many documents, with the same results. It uses
+  every processor core rather than one, and counts a word only in the texts that contain it.
+
 ## 0.2.0 (2026-12-28)
 
 ### Before you upgrade

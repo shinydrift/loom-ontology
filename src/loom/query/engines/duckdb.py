@@ -64,6 +64,21 @@ def _escape_like(value: str) -> str:
     return out
 
 
+PIECE_ROWS = 1024
+"""How many rows a worker thread takes at a time from a scanned table."""
+
+
+def _in_pieces(arrow: Any) -> Any:
+    """The same table, cut so that DuckDB can share it between its threads.
+
+    A piece is one thread's work, and a scan returns a file's rows in very large ones. That suits
+    numbers, but it left a single thread to read every word of tens of thousands of long texts.
+    Nothing is copied, and DuckDB keeps the order of the rows."""
+    if arrow.num_rows <= PIECE_ROWS:
+        return arrow
+    return type(arrow).from_batches(arrow.to_batches(max_chunksize=PIECE_ROWS), schema=arrow.schema)
+
+
 @dataclass
 class DuckDBEngine:
     catalogs: Mapping[str, Any]
@@ -392,9 +407,10 @@ class DuckDBEngine:
         No full-text index: DuckDB's is an extension fetched at run time, and it describes the table
         as it was when somebody last built it. Counting is linear in the text, and right.
 
-        **The inner query never carries the text out.** Its window functions have to hold every row
-        to know the totals, so it hands up a key and a few numbers per row, and only the rows that
-        rank are joined back to the table.
+        **The inner query never carries the text out.** Every row has to be counted before the totals
+        are known, so it keeps a key and a few numbers per row, and only the rows that rank are joined
+        back to the table. The totals are a query of their own rather than window functions, because
+        DuckDB reads the rows under a window with one thread.
 
         **The governance predicate is rendered in both.** Inside, so that a withheld row is neither
         ranked nor counted. Outside by `_governance`, like any other table's, because the join back
@@ -408,8 +424,9 @@ class DuckDBEngine:
         for i, term in enumerate(src.terms):
             # `\\b` would be ASCII-only here, so the edges of a word are spelled out. Two in a row
             # share the space between them and count once, which moves a score by next to nothing.
-            counts.append(f"len(regexp_extract_all(body, ?)) AS n{i}")
-            params.append(rf"(?:^|[^\p{{L}}\p{{N}}]){term}(?:$|[^\p{{L}}\p{{N}}])")
+            # `contains` first because it is far cheaper than a pattern, and most texts lack most words.
+            counts.append(f"CASE WHEN contains(body, ?) THEN len(regexp_extract_all(body, ?)) ELSE 0 END AS n{i}")
+            params += [term, rf"(?:^|[^\p{{L}}\p{{N}}]){term}(?:$|[^\p{{L}}\p{{N}}])"]
         clauses, filter_params = self._filter_clauses(src.filters, referenced)
         governed, governed_params = self._governance((src.table,))
         clauses += [governed] if governed else []
@@ -423,13 +440,14 @@ class DuckDBEngine:
             for i in every
         )
         inner = (
-            f"SELECT k, total, {', '.join(f'h{i}' for i in every)}, {score} AS score FROM ("
-            "SELECT *, count(*) OVER () AS total, greatest(avg(size) OVER (), 1) AS usual, "
-            + ", ".join(f"count_if(n{i} > 0) OVER () AS h{i}" for i in every)
-            + f" FROM (SELECT k, length(body) AS size, {', '.join(counts)} FROM ("
+            f"WITH counted AS MATERIALIZED (SELECT k, length(body) AS size, {', '.join(counts)} FROM ("
             f"SELECT {_ref(alias, src.key_column)} AS k, lower({text}) AS body "
-            f"FROM {_quote(alias)}{where})))"
-            f" WHERE {' + '.join(f'n{i}' for i in every)} > 0 ORDER BY score DESC, k LIMIT ?"
+            f"FROM {_quote(alias)}{where})), "
+            "totals AS (SELECT count(*) AS total, greatest(avg(size), 1) AS usual, "
+            + ", ".join(f"count_if(n{i} > 0) AS h{i}" for i in every)
+            + f" FROM counted) SELECT k, total, {', '.join(f'h{i}' for i in every)}, {score} AS score"
+            f" FROM counted, totals WHERE {' + '.join(f'n{i}' for i in every)} > 0"
+            " ORDER BY score DESC, k LIMIT ?"
         )
         params.append(src.limit)
         extra = "".join(
@@ -684,7 +702,7 @@ class DuckDBEngine:
         con = self._cursor()
         try:
             for alias, arrow in tables:
-                con.register(alias, arrow)
+                con.register(alias, _in_pieces(arrow))
             cursor = con.execute(compiled.sql, list(compiled.params))
             names = [d[0] for d in cursor.description]
             # strict: a row that doesn't match the projection means the compiled SQL and the
