@@ -77,7 +77,7 @@ _CATALOG_KEYS = {"type", "uri", "warehouse", "auth", "properties"}
 _ENGINE_KEYS = {"type", "options"}
 _MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads", "request_log", "metrics", "events", "history"}
 _ENGINE_SIZES = {"max_scan", "memory_limit", "max_temp_directory_size"}
-_ENGINE_OPTIONS = _ENGINE_SIZES | {"threads", "temp_directory"}
+_ENGINE_OPTIONS = _ENGINE_SIZES | {"threads", "temp_directory", "large_scans"}
 _SIZE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT])(i?)B$", re.IGNORECASE)
 _AUTH_KEYS = {"issuer", "audience", "jwks_uri", "clock_skew", "claims"}
 _EMBEDDING_KEYS = {"provider", "model"}
@@ -607,9 +607,12 @@ def _checked_engine(etype: str, options: dict, loc: SourceLoc, diag: Diagnostics
             parse_size(options[name])
         except ValueError as e:
             diag.error(f"'engine.options.{name}': {e}", loc)
-    threads = options.get("threads", 1)
-    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
-        diag.error(f"'engine.options.threads' must be a positive integer, got {threads!r}", loc)
+    for name in ("threads", "large_scans"):
+        count = options.get(name, 1)
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            diag.error(f"'engine.options.{name}' must be a positive integer, got {count!r}", loc)
+    if "large_scans" in options and "max_scan" not in options:
+        diag.error("'engine.options.large_scans' needs 'max_scan', which is what a large read may load", loc)
     if not isinstance(options.get("temp_directory", ""), str):
         diag.error("'engine.options.temp_directory' must be a path", loc)
     return EngineConfig(type=etype, options=options)

@@ -33,6 +33,7 @@ from .catalog.base import Catalog, ScanTooLarge, Version, change_reader_for
 from .governance import PolicySet
 from .model import ObjectType, Ontology, coerce_value
 from .predicate import admits
+from .room import read_within
 
 CREATED, CHANGED, REMOVED = "created", "changed", "removed"
 ACTION, LOAD, OUTSIDE, SEVERAL = "action", "load", "outside", "several"
@@ -141,6 +142,8 @@ class Feed:
     ontology: Ontology
     catalogs: Mapping[str, Catalog]
     max_bytes: int | None = None
+    large: Any = None
+    """The places for large reads, shared with the engine. See `room.read_within`."""
 
     def __post_init__(self) -> None:
         for name in sorted({o.backing_catalog for o in self.ontology.object_types.values()}):
@@ -231,9 +234,14 @@ class Feed:
     def changed(
         self, obj: ObjectType, step: Step, keys: Sequence[Any] | None
     ) -> list[tuple[dict | None, dict | None]]:
-        return change_reader_for(self.catalogs[obj.backing_catalog]).changed_rows(
-            obj.backing_table, obj.pk_property.column, [p.column for p in obj.properties.values()],
-            before=step.before, after=step.after, keys=keys, max_bytes=self.max_bytes,
+        reader = change_reader_for(self.catalogs[obj.backing_catalog])
+        return read_within(
+            lambda room: reader.changed_rows(
+                obj.backing_table, obj.pk_property.column, [p.column for p in obj.properties.values()],
+                before=step.before, after=step.after, keys=keys, **room.limits(),
+            ),
+            self.max_bytes,
+            self.large,
         )
 
     def event(

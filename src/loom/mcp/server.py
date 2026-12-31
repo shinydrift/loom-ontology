@@ -227,7 +227,8 @@ def build_server(ontology: Ontology, config: LoomConfig, catalogs: Mapping[str, 
         # The same policies as a read, selected per call like one. What it holds is a `ChangeReader`,
         # so the sentence above about what this process can change stands.
         room = config.engine.options.get("max_scan")
-        feed = Feed(ontology, open_cats, None if room is None else parse_size(room))
+        large = getattr(reads.engine, "large", None)
+        feed = Feed(ontology, open_cats, None if room is None else parse_size(room), large)
     server = LoomMCPServer.from_resolver(
         # The announcing pair builds the tool set: masks, which every caller shares, and nothing
         # that can read a row. `program` is what the handlers select with, per call.

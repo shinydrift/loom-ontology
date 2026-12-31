@@ -18,6 +18,7 @@ from typing import Any
 
 from ...config import parse_size
 from ...passages.words import K1, B
+from ...room import Room, read_within
 from ..engine import Capabilities, CompiledQuery, EngineError, ScanRequest
 from ..ir import (
     And,
@@ -79,12 +80,22 @@ def _in_pieces(arrow: Any) -> Any:
     return type(arrow).from_batches(arrow.to_batches(max_chunksize=PIECE_ROWS), schema=arrow.schema)
 
 
+_OURS = {"max_scan", "large_scans"}
+"""The options that DuckDB does not know, because they hold before it sees any row."""
+
+
 @dataclass
 class DuckDBEngine:
     catalogs: Mapping[str, Any]
     options: Mapping[str, object] = field(default_factory=dict)
     _con: Any = field(default=None, repr=False)
     _lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
+    large: Any = field(default=None, init=False, repr=False, compare=False)
+    """A place for each large read that may run at once, or None if they are not counted."""
+
+    def __post_init__(self) -> None:
+        if places := self.options.get("large_scans"):
+            self.large = threading.BoundedSemaphore(places)
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -680,10 +691,16 @@ class DuckDBEngine:
         many reads are running. Closing it is also what lets go of the scanned tables, which would
         otherwise stay in memory until the next query replaced them.
 
-        The scans happen first and need no connection, since most of a read's time is spent there."""
+        The scans happen first and need no connection, since most of a read's time is spent there.
+        A large read keeps its place among the large ones until it has its answer, because that is how
+        long it holds what it scanned."""
+        most = self.options.get("max_scan")
+        return read_within(
+            lambda room: self._execute(compiled, room), None if most is None else parse_size(most), self.large
+        )
+
+    def _execute(self, compiled: CompiledQuery, room: Room) -> Sequence[dict]:
         tables = []
-        room = self.options.get("max_scan")
-        room = parse_size(room) if room is not None else None
         for scan in compiled.scans:
             catalog = self.catalogs.get(scan.catalog)
             if catalog is None:
@@ -693,11 +710,9 @@ class DuckDBEngine:
                 columns=list(scan.columns) or None,
                 predicates=scan.predicates,
                 limit=scan.limit,
-                # Only when it is set, so a catalog that has never heard of it still works.
-                **({} if room is None else {"max_bytes": room}),
+                **room.limits(),
             )
-            if room is not None:
-                room = max(room - arrow.nbytes, 0)  # one allowance for the read, not one per table
+            room.used += arrow.nbytes  # one allowance for the read, not one per table
             tables.append((scan.alias, arrow))
         con = self._cursor()
         try:
@@ -723,7 +738,7 @@ class DuckDBEngine:
                         "the duckdb engine needs duckdb — install the extra: "
                         "pip install 'loom-ontology[duckdb]'"
                     ) from e
-                settings = {k: v for k, v in self.options.items() if k != "max_scan"}
+                settings = {k: v for k, v in self.options.items() if k not in _OURS}
                 try:
                     self._con = duckdb.connect(config=settings)
                 except duckdb.Error as e:

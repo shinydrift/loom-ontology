@@ -15,7 +15,7 @@ catalogs:
     auth: { type: oauth2, ... }   # opaque to the spec; passed to the catalog client
 engine:
   type: duckdb                    # duckdb | trino | spark  (read path; §7 of the design)
-  options: {}                     # limits: max_scan, memory_limit, threads · below
+  options: {}                     # limits: max_scan, large_scans, memory_limit, threads · below
 mcp:
   name: loom
   transport: stdio                # stdio | http
@@ -279,6 +279,7 @@ to stop working.
 | option | example | what it limits |
 |---|---|---|
 | `max_scan` | `512MB` | the rows **one read** may load from the lake, over every table it touches |
+| `large_scans` | `2` | how many reads may load more than 10 MB at the same time. Needs `max_scan` |
 | `memory_limit` | `1GB` | what DuckDB may use, shared by every read, to join, sort and rank |
 | `threads` | `2` | DuckDB's worker threads |
 | `temp_directory` | `/var/tmp/loom` | where DuckDB spills when it reaches `memory_limit` |
@@ -287,7 +288,21 @@ to stop working.
 `max_scan` is the one that matters most on a small machine. A read loads the columns it needs from
 every row its exact-value filters leave, before DuckDB sees any of them, so `memory_limit` alone does
 not bound it. A read that goes past `max_scan` is stopped with an error that says so, and other reads
-carry on. Up to `mcp.concurrent_reads` reads run at once, so allow for the two multiplied together.
+carry on. Up to `mcp.concurrent_reads` reads run at once, so allow for the two multiplied together,
+or set `large_scans`.
+
+`large_scans` lets many reads run at once without that. Every read starts with 10 MB, which is plenty
+for a lookup by key or an exact filter. One that needs more goes on
+with all of `max_scan` if fewer than `large_scans` large ones are running. Otherwise it gives back what it
+has, waits, and starts again. So the reads together
+hold at most `large_scans` × `max_scan` and 10 MB for each other one, and a lookup does not wait behind
+large searches as long as `mcp.concurrent_reads` leaves it a place. A waiting search uses up a place there
+but no memory, so that number can be high, such as 32. A read of the change feed counts like any other.
+
+Decoding a file takes memory too, for each thread that does it. Pyiceberg has as many as the machine has
+cores and four more, so on a small machine set `PYICEBERG_MAX_WORKERS=4` in the environment. On Linux,
+`ARROW_DEFAULT_MEMORY_POOL=system` and `MALLOC_ARENA_MAX=2` give memory back sooner. With 32 reads at once,
+28 of them searches through 750,000 rows, the three took the peak from 1.9 GB to 1.3 GB, at the same speed.
 
 Setting it also changes how files are read: a few thousand rows at a time, rather than well ahead of
 whoever wants them. Without it, one exact filter on a table with a million texts took 1.2 GB to
@@ -364,7 +379,8 @@ than guessed.
 *`concurrent_reads`* is how many read tools may run at the same time, from 1 to 64, 4 if unset.
 Changes (`run_` tools, `dryRun` included) always run one at a time and queue separately, so a waiting
 change never takes a read's place. Each running read holds the rows it scanned in memory until it
-answers, which is what makes this a setting. `1` turns overlapping off altogether: every call, read or
+answers, which is what makes this a setting. To allow many without the memory, see
+`engine.options.large_scans` above. `1` turns overlapping off altogether: every call, read or
 change, waits for the one before it.
 
 *`events`* offers `events/list` and `events/poll` of MCP's events extension, with the one event

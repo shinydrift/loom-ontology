@@ -40,6 +40,9 @@ fixes. The names, inputs and descriptions of the generated tools count as behavi
   `loom run --reason`. See [the guide](docs/guide/changes.md#who-changed-it-and-why). Off by default.
 - A log from before there was attested identity gets its `principal` column by itself, where Loom refused
   to start until somebody added it.
+- `engine.options.large_scans` limits how many reads may load more than 10 MB at the same time. With it,
+  `mcp.concurrent_reads` can be high without the memory for as many large searches, and lookups no longer
+  wait behind those. See [the spec](docs/spec/06-project-config.md). Unset, nothing changes.
 - `ChangeReader`, an optional port for catalogs, is what the feed reads through. A catalog without it
   works as before, unless `mcp.events` is on.
 

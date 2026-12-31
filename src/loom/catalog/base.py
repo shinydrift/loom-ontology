@@ -63,7 +63,7 @@ catalog, against a backend that doesn't implement what was asked for.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -148,11 +148,14 @@ class Catalog(Protocol):
         predicates: Sequence[tuple[str, Any]] = (),
         limit: int | None = None,
         max_bytes: int | None = None,
+        more: Callable[[], int] | None = None,
     ) -> Any:
         """Materialize rows as a pyarrow.Table.
 
         `max_bytes` is not a hint: past it, raise `ScanTooLarge` rather than go on filling memory. It
-        is passed only where a deployment sets `engine.options.max_scan`.
+        is passed only where a deployment sets `engine.options.max_scan`. `more`, passed only with
+        `engine.options.large_scans`, is asked before raising, from any thread and maybe more than once:
+        it returns what this call may load in all by now, which is the same or more.
 
         `columns` prunes projection and `predicates` is a conjunction of `(column, value)`
         equality pairs — both are pushdown *hints*: an implementation may ignore them, so callers
@@ -854,12 +857,14 @@ class ChangeReader(Protocol):
         after: int | None,
         keys: Sequence[Any] | None = None,
         max_bytes: int | None = None,
+        more: Callable[[], int] | None = None,
     ) -> list[tuple[dict[str, Any] | None, dict[str, Any] | None]]:
         """Each row that differs in `columns`, as it was and as it is, in the order of its key.
 
         None stands for a row that was not there. Only files that one snapshot has and the other does
         not are read, so a table whose files were merely merged costs a read and reports nothing.
-        `keys` narrows it to those rows. Raises `ScanTooLarge` past `max_bytes`, both sides together."""
+        `keys` narrows it to those rows. Raises `ScanTooLarge` past `max_bytes`, both sides together, and asks
+        `more` first as `scan` does."""
         ...
 
 
