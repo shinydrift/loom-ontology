@@ -627,3 +627,16 @@ def test_an_ungoverned_hop_reports_nothing_and_the_top_level_stays_empty(engine)
     assert 'AND "t0"."region" IS NOT DISTINCT FROM ?' in q.sql
     assert "IN (SELECT \"l0\".\"id\" FROM \"l0\")" in q.sql  # no WHERE inside, nothing claimed
     assert q.params == ([0.5, -0.5], "stub-v1", 2, "name", "emea", 10)
+
+
+def test_a_scanned_table_is_shared_out_without_changing_it():
+    """DuckDB gives one thread one piece, so a file read as a single piece would use a single thread."""
+    pa = pytest.importorskip("pyarrow")
+    from loom.query.engines.duckdb import PIECE_ROWS, _in_pieces
+
+    table = pa.table({"n": range(PIECE_ROWS * 3 + 1)})
+    shared = _in_pieces(table)
+
+    assert shared.equals(table)
+    assert max(len(piece) for piece in shared.to_batches()) == PIECE_ROWS
+    assert _in_pieces(table.slice(0, 0)).schema == table.schema

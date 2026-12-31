@@ -32,7 +32,7 @@ from loom.catalog.base import (
 )
 from loom.config import IngestEntry, LoomConfig
 from loom.governance import EDIT_LOG_REQUIRED, INGEST_ALLOWED, INGEST_REFUSED, PolicyError
-from loom.ingest import IngestError, LoadLog, build_ingest, derive_load_id
+from loom.ingest import IngestError, LoadLog, build_ingest, derive_load_id, source
 from loom.ingest.result import (
     AMBIGUOUS_KEY,
     APPLIED,
@@ -1231,3 +1231,16 @@ def test_parquet_has_rows_and_not_lines(ontology, tmp_path):
 
     assert result.status == REFUSED
     assert "row 1" in result.failures[0].message
+
+
+@pytest.mark.parametrize("mark", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c"])
+def test_ndjson_is_cut_only_at_the_ends_of_its_lines(tmp_path, mark):
+    """Text copied from a web page or a PDF holds these, and `str.splitlines` cuts at every one."""
+    path = tmp_path / "rows.ndjson"
+    first = '{"id": "1", "name": "a' + (mark if mark > "\x1f" else f"\\u{ord(mark):04x}") + 'b"}'
+    path.write_bytes((first + "\r\n\n" + '{"id": "2", "name": "c"}').encode())
+
+    rows, _, lines = source._read_ndjson(path.read_bytes(), path.name)
+
+    assert [row["name"] for row in rows] == [f"a{mark}b", "c"]
+    assert list(lines) == [1, 3]

@@ -11,6 +11,13 @@ fixes. The names, inputs and descriptions of the generated tools count as behavi
 - `mcp` must be 2.4 or newer.
 - No tool changed its name, inputs or description, and no table has to change.
 
+### Fixed
+
+- A text holding a character such as U+2028, common in text copied from the web, no longer makes
+  `loom ingest` refuse a valid NDJSON file.
+- Searching passages by words is several times faster on many documents, with the same results. It uses
+  every processor core rather than one, and counts a word only in the texts that contain it.
+
 ### Added
 
 - `mcp.events: true` lets a program ask what changed since it last asked, with `events/poll` of MCP's

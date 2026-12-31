@@ -140,7 +140,10 @@ def _read_ndjson(
     columns: list[str] = []
     lines: list[int] = []
     seen: set[str] = set()
-    for number, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), start=1):
+    # Split as bytes, which cuts only at \n and \r. As text it would also cut at characters that JSON
+    # allows inside a string, such as U+2028.
+    for number, encoded in enumerate(raw.splitlines(), start=1):
+        line = encoded.decode("utf-8", errors="replace")
         if not line.strip():
             continue
         try:
