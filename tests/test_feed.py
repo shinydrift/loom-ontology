@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -247,6 +248,19 @@ def test_changes_older_than_asked_for_are_left_out_and_said_to_be(lake):
     assert none.truncated and none.events == () and lake.told(none.cursor).events == ()
     all_of_it = lake.told(start, max_age=timedelta(hours=1))
     assert not all_of_it.truncated and len(all_of_it.events) == 1
+
+
+@pytest.mark.parametrize("is_free", [True, False])
+def test_a_large_comparison_takes_a_place_or_waits_for_one(lake, monkeypatch, is_free):
+    monkeypatch.setattr("loom.room.SMALL_SCAN", 1)
+    start = lake.start()
+    lake.upgrade("c2", "gold")
+    lake.feed.max_bytes, lake.feed.large = 10**9, threading.BoundedSemaphore(1)
+    if not is_free:
+        lake.feed.large.acquire()
+        threading.Timer(0.3, lake.feed.large.release).start()
+    assert said(lake.told(start)) == [("c2", "changed", ("tier",), "action")]
+    assert lake.feed.large.acquire(blocking=False)
 
 
 def test_too_much_to_compare_is_skipped_and_said_to_be(lake):

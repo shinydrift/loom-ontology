@@ -114,6 +114,13 @@ def test_only_the_rows_a_filter_keeps_count(notes):
     assert notes.scan("big.notes", predicates=(("owner", "o3"),), max_bytes=3_000_000).num_rows == ROWS // 100
 
 
+def test_a_scan_asks_for_more_before_it_gives_up(notes):
+    whole = notes.scan("big.notes", max_bytes=3_000_000, more=lambda: PLENTY)
+    assert whole.num_rows == ROWS
+    with pytest.raises(ScanTooLarge, match="4 MB"):
+        notes.scan("big.notes", max_bytes=3_000_000, more=lambda: 4_000_000)
+
+
 def test_parts_of_a_file_a_filter_rules_out_are_not_decoded(notes, monkeypatch):
     seen = decoded(monkeypatch)
     assert notes.scan("big.notes", predicates=(("id", 60_000),), max_bytes=PLENTY).num_rows == 1

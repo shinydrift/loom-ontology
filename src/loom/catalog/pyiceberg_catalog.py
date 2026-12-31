@@ -14,7 +14,7 @@ import itertools
 import re
 import threading
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -138,17 +138,17 @@ _STREAMED = 1_000_000
 _ROWS_AT_A_TIME = 16_384
 
 
-def _read_within(scan: Any, max_bytes: int, table: str) -> Any:
+def _read_within(scan: Any, max_bytes: int, table: str, more: Callable[[], int] | None = None) -> Any:
     """`scan.to_arrow()`, held to `max_bytes`. See `_read_files`."""
     return _read_files(
         scan.table_metadata, scan.io, scan.projection(), scan.row_filter, scan.plan_files(), table,
-        max_bytes, case_sensitive=scan.case_sensitive, limit=scan.limit,
+        max_bytes, case_sensitive=scan.case_sensitive, limit=scan.limit, more=more,
     )
 
 
 def _read_files(
     meta: Any, io: Any, columns: Any, row_filter: Any, files: Any, table: str, max_bytes: int,
-    *, case_sensitive: bool = True, limit: int | None = None,
+    *, case_sensitive: bool = True, limit: int | None = None, more: Callable[[], int] | None = None,
 ) -> Any:
     """The rows of some of a table's files, given up on as soon as the rows it keeps pass `max_bytes`.
 
@@ -162,6 +162,9 @@ def _read_files(
     lock, read = threading.Lock(), [0]
 
     def check() -> None:
+        nonlocal max_bytes
+        if read[0] > max_bytes and more is not None:
+            max_bytes = more()
         if read[0] > max_bytes:
             raise ScanTooLarge(
                 f"this read was stopped: it needs more than {max_bytes / 10**6:.0f} MB of '{table}' in "
@@ -337,6 +340,7 @@ class PyIcebergCatalog:
         predicates: Sequence[tuple[str, Any]] = (),
         limit: int | None = None,
         max_bytes: int | None = None,
+        more: Callable[[], int] | None = None,
     ) -> Any:
         tbl = self._load(table)
         kwargs: dict[str, Any] = {}
@@ -351,7 +355,7 @@ class PyIcebergCatalog:
             kwargs["limit"] = limit
         try:
             scan = tbl.scan(**kwargs)
-            return scan.to_arrow() if max_bytes is None else _read_within(scan, max_bytes, table)
+            return scan.to_arrow() if max_bytes is None else _read_within(scan, max_bytes, table, more)
         except ScanTooLarge:
             raise
         except Exception as e:  # pragma: no cover - depends on live storage
@@ -397,6 +401,7 @@ class PyIcebergCatalog:
         after: int | None,
         keys: Sequence[Any] | None = None,
         max_bytes: int | None = None,
+        more: Callable[[], int] | None = None,
     ) -> list[tuple[dict[str, Any] | None, dict[str, Any] | None]]:
         from pyiceberg.expressions import AlwaysTrue
         from pyiceberg.io.pyarrow import ArrowScan
@@ -417,14 +422,17 @@ class PyIcebergCatalog:
             had, has = files(before), files(after)
             # Both sides through today's columns, so a renamed or added one is no difference by itself.
             wanted = tbl.schema().select(*dict.fromkeys((key_column, *columns)))
-            room, sides = max_bytes, []
+            used, sides = 0, []
             for mine, other in ((had, has), (has, had)):
                 tasks = [mine[name] for name in mine.keys() - other.keys()]
-                if room is None:
+                if max_bytes is None:
                     side = ArrowScan(tbl.metadata, tbl.io, wanted, rows).to_table(tasks)
                 else:
-                    side = _read_files(tbl.metadata, tbl.io, wanted, rows, tasks, table, room)
-                    room -= side.nbytes
+                    side = _read_files(
+                        tbl.metadata, tbl.io, wanted, rows, tasks, table, max_bytes - used,
+                        more=more and (lambda used=used: more() - used),
+                    )
+                    used += side.nbytes
                 sides.append(side)
             old, new = sides
             return _differing(old, new.cast(old.schema), key_column)

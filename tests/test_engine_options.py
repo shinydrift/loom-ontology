@@ -42,6 +42,8 @@ def test_a_size_has_a_unit(text, size):
         ("{ threads: 0 }", "positive integer"),
         ("{ threads: true }", "positive integer"),
         ("{ temp_directory: 5 }", "must be a path"),
+        ("{ max_scan: 512MB, large_scans: 0 }", "'engine.options.large_scans' must be a positive integer"),
+        ("{ large_scans: 2 }", "needs 'max_scan'"),
     ],
 )
 def test_an_option_that_could_not_be_applied_is_refused(tmp_path, options, says):
@@ -49,13 +51,16 @@ def test_an_option_that_could_not_be_applied_is_refused(tmp_path, options, says)
 
 
 def test_good_options_are_accepted(tmp_path):
-    good = "{ max_scan: 512MB, memory_limit: 1GB, threads: 2, temp_directory: /tmp/x, max_temp_directory_size: 1GB }"
+    good = "{ max_scan: 512MB, large_scans: 2, memory_limit: 1GB, threads: 2, temp_directory: /tmp/x, max_temp_directory_size: 1GB }"
     assert errors(tmp_path, good) == ""
 
 
 def test_duckdb_is_opened_with_them(tmp_path):
     engine = DuckDBEngine(
-        catalogs={}, options={"memory_limit": "1GiB", "threads": 2, "temp_directory": str(tmp_path), "max_scan": "1MB"}
+        catalogs={},
+        options={
+            "memory_limit": "1GiB", "threads": 2, "temp_directory": str(tmp_path), "max_scan": "1MB", "large_scans": 2
+        },
     )
     names = ("memory_limit", "threads", "temp_directory")
     got = [engine._cursor().execute(f"SELECT current_setting('{n}')").fetchone()[0] for n in names]
