@@ -21,7 +21,7 @@ from loom.expr import parse as parse_expr
 from loom.governance import Policy
 from loom.passages import search as passage_search
 from loom.passages import split
-from loom.passages.search import Hit, fuse
+from loom.passages.search import Hit, fuse, spread
 from loom.passages.splitter import Passage
 
 pytest.importorskip("duckdb", reason="needs the [duckdb] extra")
@@ -252,6 +252,18 @@ def test_high_in_both_orders_beats_first_in_one():
     a, b, c = (Hit(k, None, Passage(0, "", 0, 1, k), 1) for k in "abc")
     assert [h.key for h in fuse([a, b], [c, b])] == ["b", "a", "c"]
     assert fuse([a, b], []) == [a, b]
+
+
+def test_the_words_have_the_bigger_say():
+    a, b = (Hit(k, None, Passage(0, "", 0, 1, k), 1) for k in "ab")
+    assert [h.key for h in fuse([a], [b])] == ["a", "b"]
+    assert [h.key for h in fuse([b], [a])] == ["b", "a"]
+
+
+def test_a_document_does_not_fill_the_page_and_nothing_is_dropped():
+    found = [Hit(k, None, Passage(n, "", 0, 1, k), 4) for k, n in [("a", 3), ("a", 0), ("a", 1), ("b", 0), ("a", 2)]]
+    order = [(h.key, h.passage.position) for h in spread(found)]
+    assert order == [("a", 3), ("a", 0), ("b", 0), ("a", 1), ("a", 2)]
 
 
 # ---- keeping the vectors level -------------------------------------------------------------------

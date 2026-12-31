@@ -337,8 +337,11 @@ Nothing has to be built first, and an edit is found at once.
 `mcp.embedding` (§6) and a run of `loom embed`, which keeps one vector per passage in
 `_loom_meta.vectors__<Type>__passages`. The question is embedded with the same model and compared
 with every vector a `filter` leaves. The two orders are then merged by reciprocal rank fusion: each
-gives a passage `1 / (60 + its place)`, for its first 100 places, and the sums decide. No score of
-one kind is ever compared with a score of the other.
+gives a passage `1 / (60 + its place)`, for its first 100 places, and the sums decide. A place in the
+order by words counts double. No score of one kind is ever compared with a score of the other.
+
+**No document fills the page.** The best two passages of every document come first, and any others
+after them, so a question that needs several documents finds more of them.
 
 **`searchedBy` says which ways of searching produced the page**: `["words", "meaning"]`, or
 `["words"]` where no model is configured, nothing has been embedded yet, or the model could not be
