@@ -361,18 +361,24 @@ class PyIcebergCatalog:
         snapshot = self._load(table).current_snapshot()
         return snapshot.snapshot_id if snapshot is not None else None
 
+    def history(self, table: str) -> tuple[tuple[Version, ...], bool]:
+        tbl = self._load(table)
+        # By id once, as looking each one up walks through all of them.
+        kept = {s.snapshot_id: s for s in tbl.metadata.snapshots}
+        found, at = [], tbl.current_snapshot()
+        while at is not None:
+            found.append(at)
+            at = kept.get(at.parent_snapshot_id)
+        # Expiry can leave the oldest one without a parent, just like the first. But Iceberg numbers a
+        # table's commits, and not in its first format, where it is not known.
+        is_all = not found or found[-1].sequence_number == 1
+        return tuple(_version(s) for s in reversed(found)), is_all
+
     def versions(self, table: str, since: int | None) -> tuple[Version, ...] | None:
         tbl = self._load(table)
         found, at = [], tbl.current_snapshot()
         while at is not None and at.snapshot_id != since:
-            summary = at.summary.additional_properties if at.summary else {}
-            found.append(
-                Version(
-                    snapshot_id=at.snapshot_id,
-                    at=datetime.fromtimestamp(at.timestamp_ms / 1000, UTC),
-                    stamps={k: v for k, v in summary.items() if k.startswith("loom.")},
-                )
-            )
+            found.append(_version(at))
             if at.parent_snapshot_id is None:
                 return tuple(reversed(found)) if since is None else None
             at = tbl.snapshot_by_id(at.parent_snapshot_id)
@@ -941,16 +947,21 @@ class PyIcebergCatalog:
 
         The one piece of DDL reachable from the action runtime, bounded by the port rather than by a
         check in here: neither method takes a table name, so `EDIT_LOG_TABLE` is the only thing
-        either can ever create."""
+        either can ever create, or add an optional column to."""
         self._ensure_meta_table(EDIT_LOG_TABLE, columns)
+        has = self.describe(EDIT_LOG_TABLE).columns
+        self.alter_table(
+            EDIT_LOG_TABLE, [SchemaEdit("add", c) for c in columns if not c.required and c.name not in has]
+        )
 
     def append_edit(self, columns: Sequence[Column], row: Mapping[str, Any]) -> None:
-        """One record into `EDIT_LOG_TABLE`, which this method creates if it is not there.
+        """One record into `EDIT_LOG_TABLE`, which `ensure_log` makes ready for it.
 
         Deliberately *not* routed through `_guarded`: there is no snapshot to assert, because the
         caller read nothing and this appends over nothing. Routing it there to reuse the plumbing
         would have manufactured an expectation nobody holds, and made the log table's own traffic
         able to refuse a write."""
+        self.ensure_log(columns)
         self._append_meta_row(EDIT_LOG_TABLE, columns, row, "record an edit in")
 
     # --- LoadLogWriter -------------------------------------------------------------------
@@ -1309,6 +1320,15 @@ class PyIcebergCatalog:
         from pyiceberg.expressions import EqualTo, IsNull
 
         return IsNull(key_column) if key_value is None else EqualTo(key_column, key_value)
+
+
+def _version(snapshot: Any) -> Version:
+    summary = snapshot.summary.additional_properties if snapshot.summary else {}
+    return Version(
+        snapshot_id=snapshot.snapshot_id,
+        at=datetime.fromtimestamp(snapshot.timestamp_ms / 1000, UTC),
+        stamps={k: v for k, v in summary.items() if k.startswith("loom.")},
+    )
 
 
 def build(name: str, ctype: str, uri: str, warehouse: str | None, properties: Mapping[str, object]):

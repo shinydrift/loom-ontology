@@ -329,53 +329,45 @@ def test_apply_and_rollback_leave_the_log_alone(seeded, runtime):
     assert main(["plan", str(ontology)]) == 0
 
 
-# ---- the principal column, and the silent drop that makes it a refusal ---------------
+# ---- the principal column, which an old log does not have ----------------------------
 
 
-def test_a_log_table_without_the_principal_column_drops_it_without_complaint(seeded):
-    """The failure `require_principal_column` exists to make impossible, demonstrated.
-
-    `append_edit` builds its Arrow batch against the *table's own* schema, and
-    `pa.Table.from_pylist` ignores keys that schema does not have. So an append carrying a principal
-    into a log table created before this slice succeeds, reports nothing, and discards it — leaving a
-    record that says the run had no caller, which is indistinguishable from a run that genuinely had
-    none. This is the assertion that fails if that ever stops being true, at which point the refusal
-    below can go."""
-    import pyarrow as pa
-
+@pytest.fixture
+def old_log(seeded):
+    """A log table as it was created before there were principals."""
     from loom.action.log import EDIT_COLUMNS
-
-    older = [c for c in EDIT_COLUMNS if c.name != "principal"]
-    schema = pa.schema([(c.name, pa.string()) for c in older])
-    batch = pa.Table.from_pylist([{"edit_id": "e1", "principal": "https://i.test#alice"}], schema=schema)
-    assert "principal" not in batch.column_names
-    assert batch.to_pylist()[0]["edit_id"] == "e1"
-
-
-def test_a_deployment_that_attests_refuses_a_log_it_would_drop_the_caller_from(seeded):
-    """Refused at startup rather than discovered in the audit trail six months later.
-
-    The remedy is deliberately not a port verb: `EditLogWriter` takes no table name and creates
-    exactly one table, and widening it to alter one would spend the guarantee that keeps DDL out of
-    the action runtime's reach. So a deployment says what it cannot do and stops."""
-    from loom.action.log import EDIT_COLUMNS, require_principal_column
     from loom.catalog import open_catalogs
-    from loom.catalog.base import EDIT_LOG_TABLE, Column, edit_log_writer_for
+    from loom.catalog.base import EDIT_LOG_TABLE
+
+    catalog = open_catalogs(seeded[2])["local"]
+    catalog.ensure_namespace(EDIT_LOG_TABLE)
+    older = tuple(c for c in EDIT_COLUMNS if c.name not in ("principal", "reason"))
+    catalog.create_table(EDIT_LOG_TABLE, older, properties={})
+    return catalog
+
+
+def test_a_deployment_that_attests_adds_the_column_to_an_old_log(seeded, old_log):
+    """An append against a table without it succeeds and drops the caller, so it is there before the
+    first one."""
+    from loom.action.log import require_principal_column
+    from loom.catalog.base import EDIT_LOG_TABLE
+
+    require_principal_column(seeded[1], {"local": old_log})
+    assert {"principal", "reason"} <= old_log.describe(EDIT_LOG_TABLE).columns.keys()
+
+
+def test_it_refuses_to_start_if_it_may_not_add_it(seeded, old_log, monkeypatch):
+    """Refused at startup rather than discovered in the audit trail six months later."""
+    from loom.action.log import require_principal_column
+    from loom.catalog import CatalogError
     from loom.governance import PolicyError
 
-    _, ontology, config = seeded
-    catalogs = open_catalogs(config)
-    # A log table as it would have been created before this slice: every column but `principal`.
-    older = tuple(c for c in EDIT_COLUMNS if c.name != "principal")
-    catalogs["local"].ensure_namespace(EDIT_LOG_TABLE)
-    catalogs["local"].create_table(EDIT_LOG_TABLE, older, properties={})
-    assert isinstance(older[0], Column)
-    assert edit_log_writer_for(catalogs["local"]) is not None
+    def forbidden(*args, **kwargs):
+        raise CatalogError("not allowed")
 
-    with pytest.raises(PolicyError) as e:
-        require_principal_column(ontology, catalogs)
-    assert "predates attested identity" in str(e.value)
-    assert "no 'principal' column" in str(e.value)
+    monkeypatch.setattr(old_log, "alter_table", forbidden)
+    with pytest.raises(PolicyError, match="no 'principal' column, and it could not be added: not allowed"):
+        require_principal_column(seeded[1], {"local": old_log})
 
 
 def test_a_log_table_created_now_carries_the_principal(seeded, runtime):

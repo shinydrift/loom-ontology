@@ -367,7 +367,7 @@ def test_run_is_the_write_paths_query_and_takes_no_table_column_or_predicate():
     because this command writes: `run` takes an action apiName and named parameters, which is
     exactly the shape M4's `run_<action>` tool takes."""
     args = vars(_parsed(["run", "upgradeTier", "ontology", "--param", "a=b"]))
-    assert set(args) - {"command", "func"} == {"action", "path", "param", "dry_run", "yes"}
+    assert set(args) - {"command", "func"} == {"action", "path", "param", "reason", "dry_run", "yes"}
     for forbidden in ("table", "column", "filter", "where", "sql", "query", "predicate", "limit"):
         assert forbidden not in args
 

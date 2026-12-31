@@ -579,6 +579,7 @@ def cmd_run(args) -> int:
             args.action,
             parameters,
             actor=default_actor(),
+            reason=args.reason,
             dry_run=True,
             # Not under `--dry-run`, which is the caller asking *would this work* rather than trying
             # to do it. A log of what was attempted should not fill up with questions.
@@ -605,7 +606,7 @@ def cmd_run(args) -> int:
         return 1
 
     try:
-        result = runtime.run(args.action, parameters, actor=default_actor())
+        result = runtime.run(args.action, parameters, actor=default_actor(), reason=args.reason)
     except CatalogError as e:  # pragma: no cover - the runtime folds these into WRITE_FAILED
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -1483,6 +1484,8 @@ def _transport_mode(config) -> list[str]:
         if mcp.concurrent_reads == 1
         else f"up to {mcp.concurrent_reads} reads at a time · changes run one at a time"
     )
+    if mcp.history:
+        lines.append("who changed an object, when and why can be asked for · list_object_changes")
     if mcp.events:
         lines.append("changes can be asked for · events/poll, for programs that support MCP events")
     beside = ["/healthz", "/readyz", *(["/metrics"] if mcp.metrics else [])]
@@ -1838,6 +1841,7 @@ def main(argv: list[str] | None = None) -> int:
     r_.add_argument("action", help="action apiName, e.g. upgradeTier")
     r_.add_argument("path", nargs="?", default="ontology", help="path to the ontology dir")
     r_.add_argument("--param", action="append", metavar="NAME=VALUE", help="repeatable action parameter")
+    r_.add_argument("--reason", help="why, in one sentence, kept with the change for whoever may see it")
     r_.add_argument("--dry-run", action="store_true", help="bind and validate, but write nothing")
     r_.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
     r_.set_defaults(func=cmd_run)

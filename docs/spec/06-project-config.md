@@ -29,6 +29,7 @@ mcp:
   request_log: true               # a line per call on stderr · default on over http, off over stdio
   metrics: false                  # http only · serve /metrics for Prometheus
   events: false                   # let callers ask what changed, with MCP's events/poll
+  history: false                  # let callers ask who changed an object and why, and give a reason
   auth:                           # http only · the authorization server this deployment believes
     issuer: https://issuer.example
     audience: loom-prod
@@ -368,9 +369,13 @@ change, waits for the one before it.
 
 *`events`* offers `events/list` and `events/poll` of MCP's events extension, with the one event
 `object.changed`. Policies apply to it as they do to reads, and it adds no tool. It is off by default
-because it tells a caller something reading does not, which is when a record changed and whether an
-action did it. Every catalog that backs an object type has to keep a history that can be compared.
+because it tells a caller something reading does not, which is when a record changed, by whom and why. Every catalog that backs an object type has to keep a history that can be compared.
 A poll waits in the same queue as the read tools. See [the guide](../guide/changes.md).
+
+*`history`* adds the tool `list_object_changes`, which says who changed one object, when and why, and an
+optional `reason` to each `run_` tool. It is off by default for the same reason, and because it changes
+the tools. It needs what `events` needs of a catalog. See
+[the guide](../guide/changes.md#who-changed-it-and-why).
 
 *Running it.* Over HTTP three more paths answer beside `mcp.path`, and `mcp.path` may not be one of
 them. None needs a token or checks `Host`, since a load balancer has neither to give, and none says

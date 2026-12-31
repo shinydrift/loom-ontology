@@ -11,7 +11,10 @@ fixes. The names, inputs and descriptions of the generated tools count as behavi
 - `mcp` must be 2.4 or newer.
 - `search_<object>_passages` returns passages in another order, so the first ones may differ from before.
   See **Changed**.
-- No tool changed its name, inputs or description, and no table has to change.
+- No tool changed its name, inputs or description, unless you switch on `mcp.history`.
+- `_loom_meta.edits` gets the optional column `reason`, before the first change that is recorded or, with
+  `governance.edit_log: required`, at the start. So the catalog has to let Loom add a column to it. 0.2.0
+  can go on writing to that table.
 
 ### Fixed
 
@@ -31,6 +34,12 @@ fixes. The names, inputs and descriptions of the generated tools count as behavi
 - `mcp.events: true` lets a program ask what changed since it last asked, with `events/poll` of MCP's
   events extension. It covers actions, loads and other programs that write to the same tables, follows
   the caller's policies, and needs no new table. See [the guide](docs/guide/changes.md). Off by default.
+- Changes say who made them and why. `events/poll` names the action or load, the program, the attested
+  caller and the reason, and `mcp.history: true` adds a tool, `list_object_changes`, that does so for
+  what happened to one object before. With it, `run_` tools take an optional `reason`, and so does
+  `loom run --reason`. See [the guide](docs/guide/changes.md#who-changed-it-and-why). Off by default.
+- A log from before there was attested identity gets its `principal` column by itself, where Loom refused
+  to start until somebody added it.
 - `ChangeReader`, an optional port for catalogs, is what the feed reads through. A catalog without it
   works as before, unless `mcp.events` is on.
 

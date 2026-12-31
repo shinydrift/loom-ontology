@@ -470,6 +470,7 @@ def test_the_write_stamps_the_edit_id_into_its_own_commit(ontology, catalog):
         "loom.edit_id": result.edit_id,
         "loom.action": "upgradeTier",
         "loom.actor": "ada",
+        "loom.key": "c1",
     }
     assert only_edit(catalog)["edit_id"] == result.edit_id
 
@@ -487,13 +488,14 @@ def test_every_attempt_of_one_run_carries_the_same_edit_id(ontology):
 
 def test_the_stamp_is_who_what_and_which_and_no_payload():
     """A snapshot summary is carried in every read of the table's metadata, so it is not the place
-    for `before`/`after`. Three keys: the id that ties the commit to the record, and enough to read
-    the history without the log table at all."""
-    assert commit_properties("abc", "upgradeTier", "ada") == {
-        "loom.edit_id": "abc",
-        "loom.action": "upgradeTier",
-        "loom.actor": "ada",
-    }
+    for `before`/`after`. The id that ties the commit to the record, and enough to read the history
+    without the log table at all. What nobody said is left out."""
+    plain = {"loom.edit_id": "abc", "loom.action": "upgradeTier", "loom.actor": "ada"}
+    assert commit_properties("abc", "upgradeTier", "ada") == plain
+    more = {"loom.key": "c1", "loom.principal": "https://i.test#ann", "loom.reason": "Asked for it"}
+    assert commit_properties(
+        "abc", "upgradeTier", "ada", key="c1", principal="https://i.test#ann", reason="Asked for it"
+    ) == plain | more
 
 
 # ---- the actor -----------------------------------------------------------------

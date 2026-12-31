@@ -17,8 +17,8 @@ None is a planner input and none can be planned *against*: `plan` only ever visi
 spec declares, so it proposes nothing for any of these and reports none as unmanaged.
 
 **Three tables rather than one log with a `kind` column**, and the reason is `applied`'s schema
-rather than tidiness: each of these is only ever *created*, never altered, so a column left out today
-can never reach a table that already exists. Merging planes would mean every row carrying two-thirds
+rather than tidiness: none of these ever loses, renames or retypes a column, so what is put into one
+stays there. Merging planes would mean every row carrying two-thirds
 of a schema that does not apply to it, and every reader learning to tell record kinds apart by which
 columns are null. What varies is the plane being recorded, and a plane gets a table.
 
@@ -162,13 +162,15 @@ _loom_meta.edits
   after             string                  # JSON: declared properties, or empty
   failures          string                  # JSON: the run's typed failures, conflict detail and all
   loom_version      string
+  reason            string                  # what the caller gave, if anything
 ```
 
 `table_name` and `object_key` rather than `table` and `key`: this table is meant to be read from any
 SQL engine someone points at the lake, and both of the shorter spellings are reserved words in
 dialects Loom already targets. `edit_id` and `recorded_at` are the only required columns — this table
-is only ever *created*, never altered, so a column omitted today can never reach a log that already
-exists, and a required one is a column a future Loom can never add at all.
+only ever gains optional columns, so a required one is a column a future Loom can never add at all. A
+log from an earlier Loom gets the ones it lacks before the next record is written, since an append
+against it would leave the value out without a word. `principal` and `reason` came that way.
 
 **Append-only, one row per run**, oldest first by `recorded_at`. A run that retried is one row
 carrying `attempts`: the attempts that lost wrote nothing, so they are not edits.
@@ -179,8 +181,8 @@ to record (a `create` has no before, a `delete` no after).
 
 **`read_snapshot_id` identifies the commit.** The write asserted it *inside* the commit, so on that
 table's ref exactly one snapshot has it as a parent. That snapshot — and, for a `modify`, the append
-that follows its equality-delete — carries `loom.edit_id`, `loom.action` and `loom.actor` in its
-Iceberg **snapshot summary**. The duplication is the one §9 already makes with table properties, one
+that follows its equality-delete — carries `loom.edit_id`, `loom.action`, `loom.actor` and `loom.key` in
+its Iceberg **snapshot summary**, and `loom.principal` and `loom.reason` where there is one. The duplication is the one §9 already makes with table properties, one
 plane down: a table's history should say who changed it without the reader knowing a log table
 exists. It is also the only record of an edit that is atomic with the edit, which is what makes a lost
 log row a gap somebody can find rather than silence.

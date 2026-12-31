@@ -522,12 +522,13 @@ class EditLogWriter(Protocol):
 
         Purely additive and unconditional: there is no snapshot to assert, because the caller read
         nothing and is overwriting nothing. `columns` is the table's full schema in order, supplied
-        on every call and consulted only on the first — the port stays stateless and never has to
+        on every call and consulted only where the table lacks one — the port stays stateless and never has to
         know what a Loom edit record contains."""
         ...
 
     def ensure_log(self, columns: Sequence[Column]) -> None:
-        """Create `EDIT_LOG_TABLE` with `columns` if it is not there, and append nothing.
+        """Create `EDIT_LOG_TABLE` with `columns` if it is not there, and append nothing. Add those
+        that are optional and missing if an earlier Loom made it, so that no append loses a value.
 
         Idempotent, and the half of `append_edit` that can be done in advance. It exists because
         *can this catalog hold an edit log* has no honest answer short of making one: `table_exists`
@@ -826,7 +827,7 @@ class Version:
 
 @runtime_checkable
 class ChangeReader(Protocol):
-    """Say what changed in a table between two snapshots. `mcp.events` asks.
+    """Say what changed in a table between two snapshots. `mcp.events` and `mcp.history` ask.
 
     Reading only. Every writer that commits to the table is covered, because it is the table's own
     history that is read and not a log somebody has to remember to write to."""
@@ -837,6 +838,10 @@ class ChangeReader(Protocol):
         """The snapshots after `since`, oldest first; `since=None` is the table before its first one.
 
         None when the history no longer reaches back to `since`, so nobody can say what was missed."""
+        ...
+
+    def history(self, table: str) -> tuple[tuple[Version, ...], bool]:
+        """Every snapshot the table still has, oldest first, and whether that is all it ever had."""
         ...
 
     def changed_rows(

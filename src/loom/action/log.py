@@ -26,10 +26,10 @@ Six decisions shape it, and each had an obvious-looking alternative:
 - **`before` and `after` carry declared properties only** — the same projection `ActionResult` uses,
   extended here rather than contradicted. See `EditRecord.before`.
 
-- **The columns are forever.** `append_edit` only ever *creates* the table, so a column left out
-  today can never reach a log table that already exists — the same trap `_loom_meta.applied` names.
-  So the schema below is deliberately generous, everything but two columns is optional, and anything
-  still unsettled goes inside a JSON column rather than waiting for a column that can never arrive.
+- **The columns are forever.** None is ever dropped, renamed or made required. The port adds an
+  optional one that a table made by an earlier Loom lacks, and until `reason` needed that it did not:
+  an append against such a table succeeds and silently leaves the value out. So the schema below is
+  deliberately generous, and everything but two columns is optional.
 
 - **The rows are forever too, and that is a sixth decision rather than an omission.** Nothing here
   or on the port removes a record. `_record` writes after the commit so that a lost record is a
@@ -98,7 +98,13 @@ EDIT_COLUMNS: tuple[Column, ...] = (
     Column("after", "string", required=False),
     Column("failures", "string", required=False),
     Column("loom_version", "string", required=False),
+    # The first column that came after there were logs without it. `ensure_log` adds it to those.
+    Column("reason", "string", required=False),
 )
+
+MAX_REASON = 300
+"""Characters. A reason is a sentence for whoever looks at the object later, and it travels in the
+commit, whose metadata is read with every read of the table."""
 
 
 def new_edit_id() -> str:
@@ -109,18 +115,31 @@ def new_edit_id() -> str:
     return uuid.uuid4().hex
 
 
-def commit_properties(edit_id: str, action: str, actor: str) -> dict[str, str]:
+def commit_properties(
+    edit_id: str,
+    action: str,
+    actor: str,
+    *,
+    key: str | None = None,
+    principal: str | None = None,
+    reason: str | None = None,
+) -> dict[str, str]:
     """What the row write stamps into its own Iceberg commit.
 
     This is the only record of an edit that is atomic with the edit — everything else, this module
-    included, is a second commit that a crash can land on the wrong side of. Kept to three keys: who,
-    what, and the id that ties the commit to the record beside it. A snapshot summary is metadata
-    carried in every table-metadata read, so it is not the place for the payload.
+    included, is a second commit that a crash can land on the wrong side of. Kept to who, why, what,
+    on which object, and the id that ties the commit to the record beside it. A snapshot summary is
+    metadata carried in every table-metadata read, so it is not the place for the payload.
+
+    `feed` tells a change from these alone, so a subscriber hears who made it without a race against
+    the record. A caller nobody attested and a reason nobody gave are left out rather than empty.
 
     The same duplication `table_properties()` makes one plane up, for the same reason: someone
     looking at the table's history in any Iceberg client should be able to see that Loom wrote a
     snapshot, and which edit it was, without knowing that a log table exists."""
-    return {"loom.edit_id": edit_id, "loom.action": action, "loom.actor": actor}
+    stamp = {"loom.edit_id": edit_id, "loom.action": action, "loom.actor": actor}
+    more = {"loom.key": key, "loom.principal": principal, "loom.reason": reason}
+    return stamp | {name: value for name, value in more.items() if value}
 
 
 @dataclass(frozen=True)
@@ -168,6 +187,9 @@ class EditRecord:
     therefore not a gap in the record but a fact about the deployment that produced it: a log whose
     rows all carry `None` was written by a deployment where nobody could be named, which is exactly
     what `actor` beside it already said.
+
+    `reason` is the caller's own sentence about why, or `None`. Nothing checks it, and everyone who
+    may see the change may read it.
     """
 
     edit_id: str
@@ -188,6 +210,7 @@ class EditRecord:
     failures: Sequence[Mapping[str, Any]] = ()
     loom_version: str = ""
     principal: str | None = None
+    reason: str | None = None
 
     def row(self) -> dict[str, Any]:
         return {
@@ -209,6 +232,7 @@ class EditRecord:
             "after": _json(self.after),
             "failures": _json(list(self.failures)) if self.failures else "",
             "loom_version": self.loom_version or loom_version(),
+            "reason": self.reason,
         }
 
 
@@ -231,6 +255,15 @@ class EditLog:
     catalog: Catalog
     writer: EditLogWriter | None = None
 
+    def about(self, object_type: str, key: str) -> list[dict[str, Any]]:
+        """The recorded runs against one object, newest first."""
+        if not self.catalog.table_exists(EDIT_LOG_TABLE):
+            return []
+        rows = self.catalog.scan(
+            EDIT_LOG_TABLE, predicates=[("object_type", object_type), ("object_key", key)]
+        ).to_pylist()
+        return sorted(rows, key=lambda r: r["recorded_at"], reverse=True)
+
     def history(self) -> tuple[dict[str, Any], ...]:
         """Every recorded run in this catalog, oldest first. Empty if the log was never created.
 
@@ -244,7 +277,8 @@ class EditLog:
         return tuple(sorted(rows, key=lambda r: (r.get("recorded_at") or datetime.min, r.get("edit_id") or "")))
 
     def ensure(self) -> None:
-        """Make sure this catalog can hold a log, by making one. Idempotent.
+        """Make sure this catalog can hold a whole record, by making the log or adding the columns
+        that one from an earlier Loom lacks. Idempotent.
 
         Called before any run rather than during one — see `require_edit_log`, which is the only
         caller and carries the argument for why a deployment proves this at startup instead of
@@ -353,29 +387,17 @@ def require_edit_log(ontology: Ontology, catalogs: Mapping[str, Catalog]) -> Non
 
 
 def require_principal_column(ontology: Ontology, catalogs: Mapping[str, Catalog]) -> None:
-    """Refuse a deployment that would attest a caller and then fail to record one.
+    """Make sure that a deployment which attests a caller can record one, or refuse to start.
 
     **This exists because the drop would otherwise be silent, which is the worst available
-    outcome.** `append_edit` builds its Arrow batch against the *table's own* schema, and
-    `pa.Table.from_pylist` ignores keys the schema does not have. So a log table created before this
-    slice — one with no `principal` column — accepts every append, reports success, and discards the
-    attested caller. Nothing fails, nothing warns, and the record says the run had no principal,
+    outcome.** `pa.Table.from_pylist` ignores keys the table's schema does not have. So a log table
+    created before this slice — one with no `principal` column — would accept every append, report
+    success, and discard the attested caller, and the record would say the run had no principal,
     which is indistinguishable from a run that genuinely had none.
 
-    That is the exact trap this module's docstring named as *the columns are forever*: a column left
-    out yesterday cannot reach a log table that already exists. The escape it named — put unsettled
-    things in a JSON column — does not apply, because a principal is not unsettled, and burying an
-    audited identity inside a JSON blob is a worse answer than a column.
-
-    **So the answer is a refusal rather than a widened port.** Two alternatives were rejected:
-
-    - *Evolve the table.* `EditLogWriter` would gain a verb that alters a table, and the port's whole
-      guarantee is that the runtime holds nothing that can point DDL at anything — `ensure_log` is
-      `append_edit` with the row removed precisely so the verb count buys nothing new. A test
-      enumerates those verbs; this would break it, and the guarantee it asserts is worth more than
-      the convenience.
-    - *Record the principal anyway and accept the loss.* That is a field written and never read,
-      inverted into something worse: a field written, silently dropped, and believed.
+    `ensure_log` adds the column. That is no wider a port than before: the verb still takes no table
+    name, and adding an optional column to Loom's own log is the whole of what it can alter. What is
+    left to refuse is a catalog that does not let this deployment add it.
 
     Checked only when the deployment can actually attest somebody (`McpConfig.attests`), so nothing
     that worked before this slice starts refusing: a deployment with no `auth:` records `None` in a
@@ -396,11 +418,15 @@ def require_principal_column(ontology: Ontology, catalogs: Mapping[str, Catalog]
                 # which now carries `principal`.
                 continue
             if "principal" not in catalog.describe(EDIT_LOG_TABLE).columns:
-                problems.append(
-                    f"catalog '{name}' (written by action(s) "
-                    f"{', '.join(repr(a) for a in sorted(demanded[name]))}) — its "
-                    f"'{EDIT_LOG_TABLE}' predates attested identity and has no 'principal' column"
-                )
+                try:
+                    EditLog(catalog=catalog, writer=edit_log_writer_for(catalog)).ensure()
+                except CatalogError as e:
+                    problems.append(
+                        f"catalog '{name}' (written by action(s) "
+                        f"{', '.join(repr(a) for a in sorted(demanded[name]))}) — its "
+                        f"'{EDIT_LOG_TABLE}' predates attested identity and has no 'principal' "
+                        f"column, and it could not be added: {e}"
+                    )
         except CatalogError as e:  # pragma: no cover - an unreadable log is require_edit_log's fault to report
             problems.append(f"catalog '{name}' — {e}")
 
@@ -408,7 +434,7 @@ def require_principal_column(ontology: Ontology, catalogs: Mapping[str, Catalog]
         return
     lines = ["'mcp.auth' attests a caller that this deployment's edit log cannot record:"]
     lines += [f"  - {p}" for p in problems]
-    lines.append("An append against a table without that column succeeds and drops the principal,")
+    lines.append("Without that column the principal is dropped,")
     lines.append("so every run would be recorded as though nobody was named. Add the column to")
     lines.append(f"'{EDIT_LOG_TABLE}' (a nullable string) in those catalogs, or point them at a")
     lines.append("catalog that has never held a log — the first append creates it with the column.")

@@ -27,9 +27,10 @@ from ..embed.match import Matcher
 from ..embed.provider import EmbeddingError
 from ..feed import Feed
 from ..governance import PolicyProgram
+from ..history import History
 from ..model import Ontology
 from ..resolver import Resolver, ResolverError
-from .registry import ToolSpec, build_tools
+from .registry import HISTORY_TOOL, ToolSpec, build_tools
 from .telemetry import Readiness, Telemetry, counted, operator_routes
 
 
@@ -56,9 +57,10 @@ class LoomMCPServer:
         program: PolicyProgram | None = None,
         matcher: Matcher | None = None,
         concurrent_reads: int = DEFAULT_CONCURRENT_READS,
+        history: History | None = None,
     ) -> LoomMCPServer:
         return cls(
-            tools={t.name: t for t in build_tools(resolver, runtime, actor, program, matcher)},
+            tools={t.name: t for t in build_tools(resolver, runtime, actor, program, matcher, history)},
             server_name=server_name,
             concurrent_reads=concurrent_reads,
         )
@@ -220,6 +222,12 @@ def build_server(ontology: Ontology, config: LoomConfig, catalogs: Mapping[str, 
         # there is one sentence and one place it comes from.
         # What a caller may write only matters to a server that can write.
         (reads.program if writes is not None else reads.program.for_reading()).select(None)
+    feed = None
+    if config.mcp.events or config.mcp.history:
+        # The same policies as a read, selected per call like one. What it holds is a `ChangeReader`,
+        # so the sentence above about what this process can change stands.
+        room = config.engine.options.get("max_scan")
+        feed = Feed(ontology, open_cats, None if room is None else parse_size(room))
     server = LoomMCPServer.from_resolver(
         # The announcing pair builds the tool set: masks, which every caller shares, and nothing
         # that can read a row. `program` is what the handlers select with, per call.
@@ -230,13 +238,10 @@ def build_server(ontology: Ontology, config: LoomConfig, catalogs: Mapping[str, 
         program=reads.program,
         matcher=matching,
         concurrent_reads=config.mcp.concurrent_reads,
+        history=History(feed) if feed and config.mcp.history else None,
     )
     if config.mcp.events:
-        # The same policies as a read, selected per call like one. What it holds is a `ChangeReader`,
-        # so the sentence above about what this process can change stands.
-        room = config.engine.options.get("max_scan")
-        server.feed = Feed(ontology, open_cats, None if room is None else parse_size(room))
-        server.program = reads.program
+        server.feed, server.program = feed, reads.program
     server.telemetry = Telemetry(log=config.mcp.logs_requests)
     server.readiness = Readiness(_catalogs_answer(ontology, open_cats), server.telemetry)
     # The announcing resolver, deliberately: what a caller of this function wants it for is the
@@ -332,6 +337,11 @@ def build_mcp_server(loom_server: LoomMCPServer):
         if any(t.startswith("search_") and t.endswith("_passages") for t in loom_server.tools)
         else ""
     )
+    history_note = (
+        f" To find out who changed an object, when and why, use {HISTORY_TOOL}."
+        if HISTORY_TOOL in loom_server.tools
+        else ""
+    )
     writable = [t for t in loom_server.tools if t.startswith("run_")]
     write_note = (
         " Use run_<action> to change one object through a declared action: its result is typed, so "
@@ -353,7 +363,7 @@ def build_mcp_server(loom_server: LoomMCPServer):
         instructions=(
             "This server exposes a Loom ontology: typed objects, declared links, and governed "
             "reads. Use get_/search_/list_ tools for objects and `traverse` to follow a link. "
-            "There is no SQL interface." + match_note + passage_note + write_note
+            "There is no SQL interface." + match_note + passage_note + history_note + write_note
         ),
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,

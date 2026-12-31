@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .action.log import UNKNOWN_ACTOR
 from .catalog.base import Catalog, ScanTooLarge, Version, change_reader_for
 from .governance import PolicySet
 from .model import ObjectType, Ontology, coerce_value
@@ -61,6 +62,30 @@ class Change:
     properties: tuple[str, ...]
     source: str
     source_id: str | None = None
+    name: str | None = None
+    """The action or the ingest entry."""
+    program: str | None = None
+    """The deployment or command that it ran through, as the logs' `actor`."""
+    by: str | None = None
+    """The attested caller of an action, as the edit log's `principal`."""
+    reason: str | None = None
+
+    def as_json(self) -> dict[str, Any]:
+        """What `events/poll` and `list_object_changes` say alike."""
+        is_action = self.source == ACTION
+        source = {
+            "kind": self.source,
+            "editId" if is_action else "loadId": self.source_id,
+            "action" if is_action else "load": self.name,
+            "by": self.by,
+            "program": self.program,
+            "reason": self.reason,
+        }
+        return {
+            "change": self.change,
+            "properties": list(self.properties),
+            "source": {name: value for name, value in source.items() if value is not None},
+        }
 
 
 @dataclass(frozen=True)
@@ -72,7 +97,21 @@ class Changes:
 
 
 @dataclass(frozen=True)
-class _Step:
+class Source:
+    """What made a commit, as far as the commit itself says. The edit log holds the same."""
+
+    kind: str
+    id: str | None = None
+    name: str | None = None
+    program: str | None = None
+    by: str | None = None
+    reason: str | None = None
+    key: str | None = None
+    """The one object that an action changed, as the edit log writes a key."""
+
+
+@dataclass(frozen=True)
+class Step:
     """Neighbouring snapshots told as one: those of one edit or load, or a run of outside commits.
 
     An action that changes a row makes two snapshots, a delete and an append, and so does another
@@ -81,8 +120,7 @@ class _Step:
     before: int | None
     after: int
     at: datetime
-    source: str
-    source_id: str | None
+    source: Source
 
 
 @dataclass(frozen=True)
@@ -125,7 +163,7 @@ class Feed:
         if obj is None:
             known = ", ".join(sorted(self.ontology.object_types))
             raise FeedError(f"unknown objectType '{object_type}' (known: {known})")
-        wanted = self._keys(obj, keys)
+        wanted = self.keys(obj, keys)
         place = None if cursor is None else _read(cursor, object_type)
         catalog = self.catalogs[obj.backing_catalog]
         reader = change_reader_for(catalog)
@@ -157,10 +195,7 @@ class Feed:
             if len(events) >= limit or (i and time.monotonic() - started > _LONG_ENOUGH):
                 return Changes(tuple(events), place.cursor(object_type), truncated, more=True)
             try:
-                rows = reader.changed_rows(
-                    table, obj.pk_property.column, [p.column for p in obj.properties.values()],
-                    before=step.before, after=step.after, keys=wanted, max_bytes=self.max_bytes,
-                )
+                rows = self.changed(obj, step, wanted)
             except ScanTooLarge:
                 # Asking again would end the same way, so the subscriber is moved past it and told.
                 truncated, place = True, _Place(step.after)
@@ -171,7 +206,7 @@ class Feed:
                     place = _Place(step.before, step.after, told)
                     return Changes(tuple(events), place.cursor(object_type), truncated, more=True)
                 told += 1
-                event = self._event(obj, step, *pair, policies)
+                event = self.event(obj, step, *pair, policies)
                 if event is not None:
                     events.append(event)
             place = _Place(step.after)
@@ -180,7 +215,7 @@ class Feed:
         end = _Place(versions[-1].snapshot_id) if versions else place
         return Changes(tuple(events), end.cursor(object_type), truncated)
 
-    def _keys(self, obj: ObjectType, keys: Sequence[Any] | None) -> list[Any] | None:
+    def keys(self, obj: ObjectType, keys: Sequence[Any] | None) -> list[Any] | None:
         if keys is None:
             return None
         if not 1 <= len(keys) <= MAX_KEYS:
@@ -193,55 +228,82 @@ class Feed:
         except ValueError as e:
             raise FeedError(str(e)) from e
 
-    def _event(
-        self, obj: ObjectType, step: _Step, before: dict | None, after: dict | None, policies: PolicySet
-    ) -> Change | None:
-        was, now = (self._seen(obj, row, policies) for row in (before, after))
-        properties: tuple[str, ...] = ()
-        if was is None and now is None:
-            return None
-        if was is None or now is None:
-            change = CREATED if was is None else REMOVED
-        else:
-            change = CHANGED
-            masked = policies.masked(obj.api_name)
-            properties = tuple(n for n in now if n not in masked and not _same(was[n], now[n]))
-            if not properties:
-                return None
-        key = (now or was)[obj.primary_key]
-        told = json.dumps([obj.api_name, str(key), step.after])
-        return Change(
-            id=hashlib.sha256(told.encode()).hexdigest()[:32],
-            at=step.at, object_type=obj.api_name, key=key, change=change, properties=properties,
-            source=step.source, source_id=step.source_id,
+    def changed(
+        self, obj: ObjectType, step: Step, keys: Sequence[Any] | None
+    ) -> list[tuple[dict | None, dict | None]]:
+        return change_reader_for(self.catalogs[obj.backing_catalog]).changed_rows(
+            obj.backing_table, obj.pk_property.column, [p.column for p in obj.properties.values()],
+            before=step.before, after=step.after, keys=keys, max_bytes=self.max_bytes,
         )
 
-    @staticmethod
-    def _seen(obj: ObjectType, row: dict | None, policies: PolicySet) -> dict[str, Any] | None:
-        """The row as the ontology names it, or None where this caller would find nothing."""
-        if row is None:
+    def event(
+        self, obj: ObjectType, step: Step, before: dict | None, after: dict | None, policies: PolicySet
+    ) -> Change | None:
+        rows = [
+            None if row is None else {name: row.get(p.column) for name, p in obj.properties.items()}
+            for row in (before, after)
+        ]
+        return tell(obj, step, *rows, policies)
+
+
+def tell(
+    obj: ObjectType, step: Step, before: dict | None, after: dict | None, policies: PolicySet
+) -> Change | None:
+    """What a caller hears of one object that differs, given by property name, or None.
+
+    Who made the change and why is told only to a caller who sees all of it. A row that left their
+    sight must look removed, which "assigned to another team by Ann" would give away, and the
+    reason for a change to a masked property could name its value."""
+    rule = policies.predicate_for(obj.api_name)
+    was, now = (row if row is None or rule is None or admits(rule, row) else None for row in (before, after))
+    masked = policies.masked(obj.api_name)
+    properties: tuple[str, ...] = ()
+    if was is None and now is None:
+        return None
+    if was is None or now is None:
+        change = CREATED if was is None else REMOVED
+    else:
+        change = CHANGED
+        properties = tuple(n for n in now if n not in masked and not _same(was[n], now[n]))
+        if not properties:
             return None
-        found = {name: row.get(p.column) for name, p in obj.properties.items()}
-        rule = policies.predicate_for(obj.api_name)
-        return found if rule is None or admits(rule, found) else None
+    key = (now or was)[obj.primary_key]
+    whole = was is before and now is after
+    if change == CHANGED:
+        whole = whole and all(_same(before.get(n), after.get(n)) for n in masked)
+    source = step.source if whole else Source(step.source.kind, step.source.id)
+    told = json.dumps([obj.api_name, str(key), step.after])
+    return Change(
+        id=hashlib.sha256(told.encode()).hexdigest()[:32],
+        at=step.at, object_type=obj.api_name, key=key, change=change, properties=properties,
+        source=source.kind, source_id=source.id, name=source.name, program=source.program,
+        by=source.by, reason=source.reason,
+    )
 
 
 def _same(a: Any, b: Any) -> bool:
     return a == b or (a != a and b != b)
 
 
-def _source(version: Version) -> tuple[str, str | None] | None:
+def _source(version: Version) -> Source | None:
     """Who made a snapshot, or None for `loom compact`, which changes no row."""
-    if "loom.compact_id" in version.stamps:
+    stamps = version.stamps
+    if "loom.compact_id" in stamps:
         return None
-    if edit := version.stamps.get("loom.edit_id"):
-        return ACTION, edit
-    if load := version.stamps.get("loom.load_id"):
-        return LOAD, load
-    return OUTSIDE, None
+    program = stamps.get("loom.actor")
+    if program == UNKNOWN_ACTOR:
+        program = None
+    if edit := stamps.get("loom.edit_id"):
+        return Source(
+            ACTION, edit, stamps.get("loom.action"), program,
+            stamps.get("loom.principal"), stamps.get("loom.reason"), stamps.get("loom.key"),
+        )
+    if load := stamps.get("loom.load_id"):
+        return Source(LOAD, load, stamps.get("loom.ingest"), program)
+    return Source(OUTSIDE)
 
 
-def _steps(place: _Place, versions: Sequence[Version]) -> list[_Step]:
+def _steps(place: _Place, versions: Sequence[Version]) -> list[Step]:
     done, rest = [], list(versions)
     if place.to is not None:
         # Finished as it was begun: more outside commits may have joined it since.
@@ -249,32 +311,33 @@ def _steps(place: _Place, versions: Sequence[Version]) -> list[_Step]:
         if cut is not None:
             begun, rest = rest[: cut + 1], rest[cut + 1 :]
             done = [_together(place.at, begun)]
-    grouped = _grouped(done[-1].after if done else place.at, rest)
-    if len(grouped) > _MOST_STEPS:
-        grouped = [_together(grouped[0].before, rest)]
-    return done + grouped
+    steps = grouped(done[-1].after if done else place.at, rest)
+    if len(steps) > _MOST_STEPS:
+        steps = [_together(steps[0].before, rest)]
+    return done + steps
 
 
-def _grouped(before: int | None, versions: Sequence[Version]) -> list[_Step]:
-    out: list[_Step] = []
+def grouped(before: int | None, versions: Sequence[Version]) -> list[Step]:
+    """The changes that these snapshots make, oldest first. `before` is the one they follow."""
+    out: list[Step] = []
     for v in versions:
         source = _source(v)
         if source is None:
             before = v.snapshot_id
             continue
         last = out[-1] if out else None
-        if last and last.after == before and (last.source, last.source_id) == source:
-            out[-1] = _Step(last.before, v.snapshot_id, v.at, *source)
+        if last and last.after == before and last.source == source:
+            out[-1] = Step(last.before, v.snapshot_id, v.at, source)
         else:
-            out.append(_Step(before, v.snapshot_id, v.at, *source))
+            out.append(Step(before, v.snapshot_id, v.at, source))
         before = v.snapshot_id
     return out
 
 
-def _together(before: int | None, versions: Sequence[Version]) -> _Step:
+def _together(before: int | None, versions: Sequence[Version]) -> Step:
     sources = {s for s in map(_source, versions) if s is not None}
-    source = sources.pop() if len(sources) == 1 else (SEVERAL, None)
-    return _Step(before, versions[-1].snapshot_id, versions[-1].at, *source)
+    source = sources.pop() if len(sources) == 1 else Source(SEVERAL)
+    return Step(before, versions[-1].snapshot_id, versions[-1].at, source)
 
 
 def _read(cursor: str, object_type: str) -> _Place:
