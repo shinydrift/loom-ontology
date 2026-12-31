@@ -75,7 +75,7 @@ _INGEST_KEYS = {"name", "objectType", "mode", "format", "columns"}
 _SEQUENCE_KEYS = {"name", "loads"}
 _CATALOG_KEYS = {"type", "uri", "warehouse", "auth", "properties"}
 _ENGINE_KEYS = {"type", "options"}
-_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads", "request_log", "metrics", "events"}
+_MCP_KEYS = {"name", "transport", "writes", "actor", "host", "port", "path", "allowed_hosts", "auth", "embedding", "concurrent_reads", "request_log", "metrics", "events", "history"}
 _ENGINE_SIZES = {"max_scan", "memory_limit", "max_temp_directory_size"}
 _ENGINE_OPTIONS = _ENGINE_SIZES | {"threads", "temp_directory"}
 _SIZE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT])(i?)B$", re.IGNORECASE)
@@ -229,7 +229,13 @@ class McpConfig:
     events: bool = False
     """Whether callers may ask what changed, through MCP's events extension. See `feed.py`.
 
-    Off by default, because it tells a caller something reading does not: when a record changed."""
+    Off by default, because it tells a caller something reading does not: when a record changed, and
+    who changed it."""
+    history: bool = False
+    """Whether callers may ask who changed an object and why, and give a reason with a change of theirs.
+    It adds the tool `list_object_changes` and an argument to each `run_` tool. See `history.py`.
+
+    Off by default for the same reason, and because it changes the tools that a client may have saved."""
 
     @property
     def logs_requests(self) -> bool:
@@ -650,7 +656,7 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         concurrent = DEFAULT_CONCURRENT_READS
 
     switches = {}
-    for key in ("request_log", "metrics", "events"):
+    for key in ("request_log", "metrics", "events", "history"):
         switches[key] = raw.get(key)
         if switches[key] is not None and not isinstance(switches[key], bool):
             diag.error(f"'mcp.{key}' must be true or false, got {switches[key]!r}", loc)
@@ -674,6 +680,7 @@ def _parse_mcp(raw: object, loc: SourceLoc, diag: Diagnostics) -> McpConfig:
         request_log=switches["request_log"],
         metrics=bool(switches["metrics"]),
         events=bool(switches["events"]),
+        history=bool(switches["history"]),
     )
     if declared:
         _check_transport_posture(config, raw, loc, diag)

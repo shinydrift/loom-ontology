@@ -128,6 +128,7 @@ Each of those sentences was a decision with an argument behind it, and the argum
 | HTTP transport | ✅ `mcp.transport: http` |
 | Request log, health checks and metrics | ✅ `mcp.request_log`, `/healthz`, `/readyz`, `mcp.metrics` |
 | A feed of what changed | ✅ `mcp.events`, asked for with MCP's `events/poll` |
+| Who changed an object, when and why | ✅ `mcp.history`, the tool `list_object_changes` |
 | Capability negotiation | ✅ refused at wiring, not narrowed |
 | Governance — column masking | ✅ `governance.policies` |
 | Governance — row predicates | ✅ `rows:`, compiled on one plane and evaluated on the other |

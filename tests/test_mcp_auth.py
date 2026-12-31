@@ -635,7 +635,7 @@ def test_each_caller_hears_only_of_what_they_may_see(governed, issuer):
     (event,) = heard.events
     assert event["data"] == {
         "objectType": "Order", "key": "o-new", "change": "created", "properties": [],
-        "source": {"kind": "action", "editId": done.edit_id},
+        "source": {"kind": "action", "editId": done.edit_id, "action": "recordOrder"},
     }
     assert not (heard.truncated or heard.has_more)
     not_heard = _poll(governed.url, bob, arguments=about, cursor=starts[1].cursor)

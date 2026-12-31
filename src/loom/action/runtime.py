@@ -80,6 +80,7 @@ from ..governance import PolicyProgram, PolicySet
 from ..model import Action, ObjectType, Ontology, coerce_value, properties_in_play
 from ..predicate import admits
 from .log import (
+    MAX_REASON,
     UNKNOWN_ACTOR,
     EditLog,
     EditRecord,
@@ -161,6 +162,7 @@ class ActionRuntime:
         *,
         actor: str | None = None,
         principal: str | None = None,
+        reason: str | None = None,
         dry_run: bool = False,
         record_refusals: bool = False,
     ) -> ActionResult:
@@ -174,7 +176,10 @@ class ActionRuntime:
         could fall back to. It has no `UNKNOWN_ACTOR` equivalent either: `None` is the answer on
         every surface that cannot attest anybody, and a placeholder string would make "nobody could
         be named here" look like a name. Nothing in this runtime branches on it — it is carried to
-        the edit log and nowhere else, which is the whole of what M6's first slice does with it.
+        the edit log and the commit, and nowhere else.
+
+        `reason` is the caller's sentence about why, and it travels the same way. More than
+        `MAX_REASON` characters is a usage error rather than a refusal, as nothing was tried yet.
 
         A conflict is retried **here** rather than handed straight back, because the check it comes
         from is deliberately coarse: it asserts the whole table's snapshot, so every unrelated
@@ -202,6 +207,9 @@ class ActionRuntime:
             known = ", ".join(sorted(self.ontology.actions)) or "none"
             raise ActionError(f"unknown action '{action_name}' (known: {known})")
         target = self.ontology.object_types[action.target_object_type]
+        reason = " ".join((reason or "").split()) or None
+        if reason and len(reason) > MAX_REASON:
+            raise ActionError(f"the reason has {len(reason)} characters, and at most {MAX_REASON} are kept")
 
         # Minted before the first attempt, not after the last: the write has to be able to stamp it
         # into its own commit, and every attempt of one run carries the same one because they are one
@@ -212,7 +220,10 @@ class ActionRuntime:
         result = None
         run = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            run = _Run(self, action, target, dry_run, attempt=attempt, edit_id=edit_id, actor=who)
+            run = _Run(
+                self, action, target, dry_run,
+                attempt=attempt, edit_id=edit_id, actor=who, principal=principal, reason=reason,
+            )
             result = run.execute(parameters)
             if not run.conflicted:
                 break
@@ -234,7 +245,7 @@ class ActionRuntime:
             # cannot write. A refusal that would have applied is still not recorded — that one is
             # followed by a real run that records itself, which is the double-entry this guards.
             return result
-        return self._record(run, result, target, edit_id, who, principal)
+        return self._record(run, result, target)
 
     def preview(
         self,
@@ -264,9 +275,6 @@ class ActionRuntime:
         run: _Run,
         result: ActionResult,
         target: ObjectType,
-        edit_id: str,
-        actor: str,
-        principal: str | None = None,
     ) -> ActionResult:
         """One row in `_loom_meta.edits`, after the fact.
 
@@ -311,10 +319,11 @@ class ActionRuntime:
         if not run.addressed:
             return result
         entry = EditRecord(
-            edit_id=edit_id,
+            edit_id=run.edit_id,
             recorded_at=now(),
-            actor=actor,
-            principal=principal,
+            actor=run.actor,
+            principal=run.principal,
+            reason=run.reason,
             action=result.action,
             object_type=result.object_type,
             operation=result.operation,
@@ -329,7 +338,7 @@ class ActionRuntime:
             after=result.after,
             failures=[f.as_json() for f in result.failures],
         )
-        result = replace(result, edit_id=edit_id)
+        result = replace(result, edit_id=run.edit_id)
         try:
             catalog = self.catalog_for(target)
             EditLog(catalog=catalog, writer=edit_log_writer_for(catalog)).record(entry)
@@ -341,7 +350,7 @@ class ActionRuntime:
                     Failure(
                         code=LOG_FAILED,
                         message=f"the run was not recorded in the edit log: {e}",
-                        detail={"editId": edit_id, "status": result.status},
+                        detail={"editId": run.edit_id, "status": result.status},
                     ),
                 ),
             )
@@ -369,6 +378,8 @@ class _Run:
     attempt: int = 1
     edit_id: str = ""
     actor: str = UNKNOWN_ACTOR
+    principal: str | None = None
+    reason: str | None = None
     failures: list[Failure] = field(default_factory=list)
     conflicted: bool = False
     bound: dict[str, Any] | None = None
@@ -757,7 +768,10 @@ class _Run:
         record of this write that cannot be separated from it. It is what turns a lost log row from
         silence into a detectable gap, and it is why the log can be written afterwards at all."""
         writer: RowWriter = row_writer_for(catalog)
-        stamp = commit_properties(self.edit_id, self.action.api_name, self.actor)
+        stamp = commit_properties(
+            self.edit_id, self.action.api_name, self.actor,
+            key=render_key(key), principal=self.principal, reason=self.reason,
+        )
         op = self.action.effect.op
         if op == "deleteObject":
             # **Before the row, and this is the one place a failure here refuses the whole action.**
@@ -1051,7 +1065,6 @@ def bind_writes(ontology: Ontology, config, catalogs: Mapping[str, Any] | None =
         # posture asks *can this deployment record at all*; this asks *can it record the one thing
         # `mcp.auth` just started producing*. A deployment can honestly be `edit_log: optional` and
         # still refuse to attest a caller it would then silently drop — see
-        # `log.require_principal_column` for why the drop is silent and why the fix is not a port
-        # verb.
+        # `log.require_principal_column`.
         require_principal_column(ontology, open_cats)
     return WriteBinding(ontology=ontology, catalogs=open_cats, program=program)
