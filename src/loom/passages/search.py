@@ -8,10 +8,13 @@ ranked against each other by the same formula and the same word weights.
 Where a deployment has embedded the passages, they are ranked a second time by meaning, and the two
 orders are merged by position alone (reciprocal rank fusion). A BM25 score and a cosine similarity
 are not on one scale, and a place in a list is something both have.
+
+Last, no document may fill the page: see `spread`.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -33,6 +36,15 @@ RANKED = 100
 
 FUSION_K = 60
 """How little the very top of an order counts over the rest of it. 60 is the published constant."""
+
+WORDS_COUNT = 2
+"""How much a place in the order by words counts, against 1 in the order by meaning. The small local
+model finds the right document less often than the words do, so an equal say pushed right answers down."""
+
+PER_DOCUMENT = 2
+"""How many passages of one document come before the rest of what was found. A question that needs
+several documents wants few, and a sentence that is not in its document's best passage wants more: on
+600 such questions, one per document found the most documents and lost the sentence more often."""
 
 DEFAULT_PASSAGES = 10
 MAX_PASSAGES = 50
@@ -92,7 +104,7 @@ def search_passages(
     by_words = _by_words(resolver, object_type, looked_for, filters)
     nearest = matcher.nearest_passages(resolver, object_type, text, filters, RANKED) if matcher else None
     if nearest is None:
-        return PassageSearch(object_type, prop.name, tuple(by_words[:wanted]))
+        return PassageSearch(object_type, prop.name, tuple(spread(by_words)[:wanted]))
 
     texts = resolver.texts_of(object_type, tuple(dict.fromkeys(key for key, _ in nearest.ranked)))
     stored_as: dict[tuple[Any, str], Hit] = {}
@@ -101,7 +113,7 @@ def search_passages(
         stored_as.setdefault((hit.key, digest), hit)
     # A vector whose passage has been edited or removed since matches nothing here, and is dropped.
     by_meaning = [stored_as[found] for found in nearest.ranked if found in stored_as]
-    merged = fuse(by_words[:RANKED], by_meaning)
+    merged = spread(fuse(by_words[:RANKED], by_meaning))
     return PassageSearch(object_type, prop.name, tuple(merged[:wanted]), ("words", "meaning"))
 
 
@@ -130,16 +142,28 @@ def _passages_in(resolver: Resolver, object_type: str, rows: Iterable[Mapping[st
     return hits
 
 
-def fuse(*orders: Sequence[Hit]) -> list[Hit]:
-    """One order from several, by reciprocal rank: high in both beats first in either."""
+def fuse(by_words: Sequence[Hit], by_meaning: Sequence[Hit]) -> list[Hit]:
+    """One order from two, by reciprocal rank: high in both beats first in either."""
     score: dict[tuple[Any, int], float] = {}
     hits: dict[tuple[Any, int], Hit] = {}
-    for order in orders:
+    for order, counts in ((by_words, WORDS_COUNT), (by_meaning, 1)):
         for place, hit in enumerate(order, start=1):
             which = (hit.key, hit.passage.position)
             hits.setdefault(which, hit)
-            score[which] = score.get(which, 0.0) + 1 / (FUSION_K + place)
+            score[which] = score.get(which, 0.0) + counts / (FUSION_K + place)
     return [hits[which] for which in sorted(score, key=lambda w: -score[w])]
+
+
+def spread(hits: Iterable[Hit]) -> list[Hit]:
+    """The best `PER_DOCUMENT` passages of every document, then the others. Both keep their order.
+
+    The others are kept, so a page is still full where few documents match."""
+    shown: Counter[Any] = Counter()
+    first, others = [], []
+    for hit in hits:
+        shown[hit.key] += 1
+        (first if shown[hit.key] <= PER_DOCUMENT else others).append(hit)
+    return first + others
 
 
 def read_passages(

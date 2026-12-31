@@ -9,6 +9,8 @@ fixes. The names, inputs and descriptions of the generated tools count as behavi
 ### Before you upgrade
 
 - `mcp` must be 2.4 or newer.
+- `search_<object>_passages` returns passages in another order, so the first ones may differ from before.
+  See **Changed**.
 - No tool changed its name, inputs or description, and no table has to change.
 
 ### Fixed
@@ -17,6 +19,12 @@ fixes. The names, inputs and descriptions of the generated tools count as behavi
   `loom ingest` refuse a valid NDJSON file.
 - Searching passages by words is several times faster on many documents, with the same results. It uses
   every processor core rather than one, and counts a word only in the texts that contain it.
+
+### Changed
+
+- A passage search counts a match by words double when it merges it with the matches by meaning, and
+  puts at most two passages of a document ahead of the rest. The right document comes up more often,
+  above all where a question needs several.
 
 ### Added
 
